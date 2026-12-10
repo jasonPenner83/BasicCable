@@ -20,6 +20,12 @@ const DEFAULT_SETTINGS = {
   blockKeywords: ['YIFY', 'YTS'],
   // Find, rank and probe each item's stream this many minutes before it airs (0 turns it off).
   prefetchMinutes: 10,
+  // A self-hosted Nuvio server whose profiles' addons are imported (see nuvio.js): { url, email, publishableKey,
+  // refreshToken, profiles, lastSync, error }. The password itself is never kept.
+  nuvio: null,
+  // Restricted channels: the PIN (an scrypt hash, see access.js) and the secret their stream keys derive from.
+  accessPin: '',
+  accessSecret: '',
 };
 
 const SCHEMA = `
@@ -111,6 +117,19 @@ CREATE TABLE IF NOT EXISTS history (
   UNIQUE (channel_id, video_id, aired_at)
 );
 CREATE INDEX IF NOT EXISTS history_channel_aired ON history(channel_id, aired_at);
+-- Addons found on the Nuvio server (and their status): 'available' (used everywhere), 'restricted' (only on
+-- restricted channels) or 'unused'. base is the URL without /manifest.json; url keeps whatever key it holds.
+CREATE TABLE IF NOT EXISTS addons (
+  base TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'unused',
+  origin TEXT NOT NULL DEFAULT 'nuvio',
+  profiles TEXT NOT NULL DEFAULT '[]',   -- JSON: Nuvio profile indexes that have it installed
+  manifest TEXT NOT NULL DEFAULT '{}',   -- JSON: the addon's manifest when last fetched
+  error TEXT NOT NULL DEFAULT '',
+  fetched_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS meta_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
 -- Music for the generated channels (weather, news...): bundled downloads and the user's own files, per set.
 CREATE TABLE IF NOT EXISTS music_tracks (
@@ -150,7 +169,7 @@ CREATE TABLE IF NOT EXISTS playout_state (
 );
 `;
 
-const JSON_COLS = new Set(['options', 'content', 'cursor_prev']);
+const JSON_COLS = new Set(['options', 'content', 'cursor_prev', 'profiles', 'manifest']);
 
 function hydrate(row) {
   if (!row) return row;

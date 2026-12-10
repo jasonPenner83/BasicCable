@@ -3,6 +3,7 @@ import { log } from './config.js';
 import { fetchJson, cachedMeta } from './metadata.js';
 import { normalizeTitle, namesOtherTitle, yearRange } from './titlematch.js';
 import { broadcastId } from './seasons.js';
+import { streamAddonsFor } from './catalogs.js';
 
 export const RESOLUTIONS = [2160, 1440, 1080, 720, 576, 480];
 
@@ -181,8 +182,8 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   const hit = cache.get(key);
   if (!fresh && hit && Date.now() - hit.at < CACHE_MS) return hit.candidates;
 
-  const addons = store.getSettings().streamAddons || [];
-  if (!addons.length) throw new Error('No stream addons configured. Add your debrid-enabled addon URL in Settings.');
+  const addons = streamAddonsFor(channel);
+  if (!addons.length) throw new Error('No stream addons configured. Add your debrid-enabled addon URL in Settings, or mark a Nuvio stream addon as available.');
   // A season numbered by year is asked for under its broadcast season and episode, which is how releases
   // are named; if that finds nothing, under the year as well.
   const alt = await broadcastId(item).catch((e) => { log.warn(`broadcast numbering for ${item.video_id}: ${e.message}`); return null; });

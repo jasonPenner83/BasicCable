@@ -28,6 +28,9 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **Streams picked in advance**: about 10 minutes before a program starts, its file is chosen and checked. Tuning in then only has to start the video. See [Fast tune-in](#fast-tune-in).
 - **Backup and restore**: export channels, pools, wildcards, slots and each show's progress to one JSON file and import it elsewhere. See [Backup and restore](#backup-and-restore).
 - **One stream per device**: each viewer IP watches one channel at a time, and the channel you switch away from stops. See [Stream cap](#stream-cap).
+- **Nuvio addons**: sign in to a self-hosted Nuvio server and Basic Cable reads the addons on every profile. Mark each one available, restricted or unused. See [Nuvio addons and browsing](#nuvio-addons-and-browsing).
+- **Browse while filling a pool**: every content type the addons offer (Movies, Series, Anime, whatever they list), each type's catalogs and their filters, such as Movies › Popular › Action. Add single titles, or a whole catalog that refreshes daily.
+- **Restricted channels**: hidden unless the viewer knows the PIN or uses an allowed Nuvio profile's own addon URL. See [Restricted channels](#restricted-channels).
 - **MCP server**: Claude, or any MCP client, can create and edit channels from requests like "make a Saturday-morning cartoons channel". See [MCP server](#mcp-server).
 - **Web guide**: a clock, a now-playing view with progress bars and an EPG grid. Click a program to see which stream it would use.
 - **IPTV output**: an M3U playlist and an XMLTV guide for VLC, Kodi, TiviMate, Jellyfin, Plex and similar apps.
@@ -276,6 +279,28 @@ Under **More sports**, tick UFC, PFL, PGA Tour and LPGA golf, ATP and WTA tennis
 **Over-the-air channels** tells the channel which number each network is on where you live, one per line (`FOX = 9`), using the network names ESPN gives (ABC, CBS, FOX, NBC, CW, ION, or a station's call sign like KSTC). ESPN doesn't know channel numbers, so this list is yours to fill in; for Minnesota it starts with the Twin Cities stations. A live game on a network that isn't listed shows its network instead ("On ESPN").
 
 Scores come from ESPN's public scoreboard data, which needs no account. The first time the channel is turned on, Basic Cable looks up every team's home state, a one-time job of a few thousand small requests that takes under a minute; the list is kept in `sports/teams.json` in the data volume and rebuilt monthly. A team whose schedule ESPN files under a different id than its team list (it happens in college hockey) is found by name on recent scoreboards. Schedules are refreshed every 15 minutes, and a game's score every minute while it's on; the picture is redrawn every three minutes, and every minute while a game is on. The women's pro hockey league (PWHL) isn't in ESPN's data, so the Minnesota Frost aren't listed. The music is the jazz set from the news channel, a little louder.
+
+## Nuvio addons and browsing
+
+Under **Settings → Nuvio addons**, enter your Nuvio self-host Backend URL (the one your Nuvio apps use) and your account's email and password. Basic Cable reads `/.well-known/nuvio`, signs in once and keeps only the session's refresh token. It then lists every addon installed on any profile (a profile that uses the main profile's addons gets those), and re-reads the lists daily or when you press **Sync now**.
+
+Each addon has a status:
+
+- **Available**: used on every channel. Stream addons are asked for streams alongside the ones pasted under *Debrid stream addons*, and catalog addons can be browsed.
+- **Restricted**: only used on restricted channels, for both browsing and streams.
+- **Unused**: ignored. New addons start here, so nothing changes until you choose.
+
+In a channel's pool (or a time slot), **Browse addons** shows every content type the usable addons offer, the catalogs of each type and their filters (genre and the like). Add single titles, or **Add whole catalog** to keep its top 25 to 500 titles in the pool; it is refreshed daily like a wildcard, and titles can be unticked. Titles of other types (anime, documentaries...) get their episode lists from the addon they came from; anything with episodes plays like a show, the rest like a movie.
+
+## Restricted channels
+
+Tick **Restricted channel** in a channel's settings, then choose who may watch it: anyone with the PIN (set under **Settings → Restricted channels**, 4 to 8 digits), and/or particular Nuvio profiles.
+
+- The plain addon and playlist leave restricted channels out.
+- Each Nuvio profile has its own addon URL and playlist on the **Connect** page. Install a profile's URL in that Nuvio profile: it shows the regular channels plus the restricted ones allowed for that profile.
+- With a PIN, the plain addon offers a *Basic Cable · Restricted* catalog: search your PIN there to list the channels it unlocks. IPTV players can add `?pin=<PIN>` to the playlist and guide URLs.
+- A restricted channel's live stream URL carries a key derived from a server secret, so it can't be guessed from the channel number. **Make new keys** revokes every key and profile URL handed out so far.
+- Five wrong PINs from one device, or twenty from anywhere, lock PIN entry for 15 minutes. PINs and keys are left out of the request log.
 
 ## Restarts
 

@@ -15,6 +15,7 @@ import { startHistory } from './history.js';
 import { startCommercials } from './commercials.js';
 import { store } from './db.js';
 import { startMusic } from './music.js';
+import { startNuvioSync } from './nuvio.js';
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -48,7 +49,10 @@ const server = http.createServer(async (req, res) => {
   const t0 = Date.now();
   res.on('finish', () => {
     if (noisy && res.statusCode < 400) return;
-    const line = `${req.method} ${req.url} ${res.statusCode} ${Date.now() - t0}ms · ${clientIp(req)} · ${req.headers['user-agent'] || '-'}`;
+    // PINs (?pin=, or searched in the restricted catalog) and profile keys stay out of the log.
+    const shown = req.url.replace(/([?&]pin=)[^&]*/g, '$1***').replace(/(search=)[^&/]*(\.json)/, '$1***$2').replace(/^\/p\/(\d+)-[0-9a-f]+/, '/p/$1-***')
+      .replace(/^\/(live|direct)\/(\d+)-[0-9a-f]{16}/, '/$1/$2-***');
+    const line = `${req.method} ${shown} ${res.statusCode} ${Date.now() - t0}ms · ${clientIp(req)} · ${req.headers['user-agent'] || '-'}`;
     if (res.statusCode >= 400) log.warn(line);
     else log.info(line);
   });
@@ -114,6 +118,7 @@ server.listen(config.port, config.host, async () => {
   startMusic(store.listChannels().map((c) => c.options?.utility?.music).filter(Boolean));
   startScheduler();
   startPrefetcher();
+  startNuvioSync();
   // Clean up any guide items an older build stretched too far.
   setTimeout(() => repairGuide().catch((e) => log.error('guide repair failed:', e)), 3000).unref?.();
   setTimeout(() => prerenderArt(store.listChannels()), 1000).unref?.();

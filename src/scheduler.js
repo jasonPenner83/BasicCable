@@ -2,6 +2,7 @@ import { DateTime } from 'luxon';
 import { store } from './db.js';
 import { config, log } from './config.js';
 import { getMeta, playableEpisodes, expandWildcard, episodeRuntime } from './metadata.js';
+import { resolveCatalog, addonAllowed } from './catalogs.js';
 import { lastShown, noRepeatDays, KEEP_DAYS } from './history.js';
 import { breakAllowance } from './commercials.js';
 import { utilityOf, utilityRows } from './utilities.js';
@@ -14,6 +15,9 @@ const DAY = 24 * HOUR;
 // instead of starting something that would be cut off.
 const ABSORB_GAP = 10 * MIN;
 const DEFAULT_RUNTIME = { series: 30, movie: 120 };
+// Addons can offer any content type ("anime", "documentary", "channel"...). Whatever has an episode list plays
+// like a show, anything else like a movie.
+const defaultRuntime = (type, episodic) => DEFAULT_RUNTIME[type] || (episodic ? 30 : 90);
 
 // ---------------------------------------------------------------------------
 // Content resolution: sources/slot content -> playable "shows" with episode lists
@@ -34,8 +38,13 @@ export async function resolveWildcard(source, { force = false } = {}) {
 }
 
 /** Turn a content spec ({kind, ref}) into a list of titles ({id, type, name}). */
-async function titlesFor(spec) {
+async function titlesFor(spec, channel) {
   if (spec.kind === 'wildcard') return resolveWildcard(spec);
+  if (spec.kind === 'catalog') return resolveCatalog(spec, channel);
+  // Picked from a restricted (or since unused) addon: only where that addon may be used.
+  if (spec.options?.addon && !addonAllowed(spec.options.addon, channel)) return [];
+  // A title of another type an addon offers ("anime", "documentary"...): its type travels in options.
+  if (spec.kind === 'title') return [{ id: spec.ref, type: spec.options?.type || 'movie', name: spec.name, poster: spec.poster }];
   return [{ id: spec.ref, type: spec.kind, name: spec.name, poster: spec.poster }];
 }
 
@@ -46,16 +55,19 @@ async function loadLibrary(titles, channel) {
     if (lib.has(t.id)) return;
     try {
       const meta = await getMeta(t.type, t.id);
-      const runtime = episodeRuntime(meta) || DEFAULT_RUNTIME[t.type] || 30;
+      // Shows always play by episode; other addon types do when their meta lists episodes.
+      const episodes = t.type === 'movie' ? null : playableEpisodes(meta, { includeSpecials: !!channel.options?.includeSpecials });
+      const episodic = t.type === 'series' || !!episodes?.length;
+      const runtime = episodeRuntime(meta, episodic) || defaultRuntime(t.type, episodic);
       const entry = { id: t.id, type: t.type, name: meta.name || t.name, poster: meta.poster, background: meta.background, description: meta.description, runtime };
-      if (t.type === 'movie' && meta.released && Date.parse(meta.released) > Date.now()) return; // not out yet
-      if (t.type === 'series') {
-        entry.episodes = playableEpisodes(meta, { includeSpecials: !!channel.options?.includeSpecials });
+      if (!episodic && meta.released && Date.parse(meta.released) > Date.now()) return; // not out yet
+      if (episodic) {
+        entry.episodes = episodes;
         if (!entry.episodes.length) return;
       }
       // Real lengths of the files played before, and the show's usual length from them (see lengths.js).
       entry.files = fileFacts(t.id, channel.resolution);
-      if (t.type === 'series') entry.typical = typicalSeconds(entry.files);
+      if (episodic) entry.typical = typicalSeconds(entry.files);
       lib.set(t.id, entry);
     } catch (e) {
       log.warn(`metadata for ${t.type} ${t.id} unavailable: ${e.message}`);
@@ -259,7 +271,7 @@ class Planner {
 
   /** Candidate item for a title, without committing cursors. Null if nothing of it is playable. */
   candidate(entry, order, at) {
-    if (entry.type === 'series') {
+    if (entry.episodes) {
       const next = this.nextEpisode(entry, order, at);
       return next ? { entry, video: next.ep, duration: this.durationOf(entry, next.ep), repeat: next.repeat, lastShown: this.shown.get(next.ep.id) ?? 0 } : null;
     }
@@ -275,7 +287,7 @@ class Planner {
   continuation(entries) {
     if (!this.channel.options?.keepPartsTogether) return null;
     const prev = this.previousRow();
-    if (!prev || prev.type !== 'series' || prev.truncated) return null;
+    if (!prev || prev.season == null || prev.truncated) return null;
     const entry = entries.find((e) => e.id === prev.meta_id);
     if (!entry?.episodes) return null;
     // A file holding several parts carries on from the last one it holds.
@@ -405,11 +417,11 @@ export async function contentMinutes(channelId) {
   const channel = store.getChannel(channelId);
   if (!channel) return 0;
   const titles = [];
-  for (const s of store.listSources(channelId)) titles.push(...await titlesFor(s));
-  for (const slot of store.listSlots(channelId)) if (slot.content.kind !== 'pool') titles.push(...await titlesFor(slot.content));
+  for (const s of store.listSources(channelId)) titles.push(...await titlesFor(s, channel));
+  for (const slot of store.listSlots(channelId)) if (slot.content.kind !== 'pool') titles.push(...await titlesFor(slot.content, channel));
   const lib = await loadLibrary(titles, channel);
   let minutes = 0;
-  for (const e of lib.values()) minutes += (e.type === 'series' ? e.episodes.length : 1) * e.runtime;
+  for (const e of lib.values()) minutes += (e.episodes ? e.episodes.length : 1) * e.runtime;
   return minutes;
 }
 
@@ -502,12 +514,12 @@ async function doBuild(channelId, { rebuild = false, now = Date.now(), extend = 
 
   // Gather every title needed by the pool and by slots.
   const poolTitles = [];
-  for (const s of sources) poolTitles.push(...await titlesFor(s));
+  for (const s of sources) poolTitles.push(...await titlesFor(s, channel));
   const slotTitles = new Map();
   for (const slot of slots) {
     const spec = slot.content;
     if (spec.kind === 'pool') continue;
-    slotTitles.set(slot.id, await titlesFor(spec));
+    slotTitles.set(slot.id, await titlesFor(spec, channel));
   }
   const lib = await loadLibrary([...poolTitles, ...[...slotTitles.values()].flat()], channel);
 
@@ -637,19 +649,19 @@ export function startScheduler() {
 export async function maxItemLength(item, channel, parts = null) {
   let runtime = null;
   try {
-    runtime = episodeRuntime(await getMeta(item.type, item.meta_id));
+    runtime = episodeRuntime(await getMeta(item.type, item.meta_id), item.season != null);
   } catch {
     return Infinity; // can't tell what's normal right now, so don't judge
   }
   parts ??= (item.video_id && fileFact(item.video_id, channel.resolution)?.covers?.length) || 1;
-  runtime = (runtime || DEFAULT_RUNTIME[item.type] || 30) * parts;
+  runtime = (runtime || defaultRuntime(item.type, item.season != null)) * parts;
   const step = Math.max(1, channel.round_minutes || 1);
   return roundUp(Math.max(runtime * 3, runtime + 90) + breakAllowance(channel) / 60, step) * MIN;
 }
 
 export function itemLabel(r) {
   if (!r) return '';
-  if (r.type === 'series' && r.season != null) {
+  if (r.type !== 'utility' && r.season != null) {
     const se = `S${String(r.season).padStart(2, '0')}E${String(r.episode).padStart(2, '0')}`;
     return `${r.title} ${se}${r.episode_title ? ` · ${r.episode_title}` : ''}`;
   }

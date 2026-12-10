@@ -13,6 +13,10 @@ import { runnerStatus, stopRunner, ffmpegCaps } from './playout.js';
 import { UTILITY_KINDS, listUtilities, utilityChannel, utilityConfig, warmUtility } from './utilities.js';
 import { STATES, ensureTeamIndex, indexStatus, teamsInState, teamKey, defaultOn, leagueOf } from './sports.js';
 import { allSets, ensureSet, scanOwn, listTracks, knownSet } from './music.js';
+import { listAddons, setAddonStatus, refreshManifests, catalogTree, catalogPage, catalogSourceName, resolveCatalog, addonAllowed, isRestricted, typeLabel, ADDON_STATUSES } from './catalogs.js';
+import * as nuvio from './nuvio.js';
+import { channelRef, profileKey, setPin, hasPin, rotateSecret, PIN_RE, resetPinFailures } from './access.js';
+import { rememberMetaSource } from './metadata.js';
 
 const A = { auth: true };
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -63,20 +67,66 @@ function channelInput(b, partial = false) {
       excludeKeywords: (Array.isArray(o.excludeKeywords) ? o.excludeKeywords : String(o.excludeKeywords || '').split(','))
         .map((s) => String(s).trim()).filter(Boolean),
     };
+    // Restricted channel: watched with the PIN and/or through the listed Nuvio profiles' addon URLs.
+    if (o.access !== undefined) out.options.access = accessInput(o.access);
     // A generated channel's settings (weather place, forecast length...) travel with it, e.g. in a backup.
     if (o.utility && typeof o.utility === 'object' && UTILITY_KINDS[o.utility.kind]) out.options.utility = o.utility;
   }
   return out;
 }
 
+function accessInput(a) {
+  if (!a || !a.restricted) return { restricted: false, pin: false, profiles: [] };
+  const profiles = [...new Set((Array.isArray(a.profiles) ? a.profiles : String(a.profiles || '').split(',')).map(Number).filter((n) => Number.isInteger(n) && n >= 1))];
+  const pin = !!a.pin;
+  if (!pin && !profiles.length) throw new HttpError(400, 'A restricted channel needs the PIN, a Nuvio profile, or both');
+  return { restricted: true, pin, profiles };
+}
+
+const TYPE_RE = /^[\w.-]{1,40}$/;
+
 function contentInput(c) {
   if (!c || !c.kind) throw new HttpError(400, 'Pick something to play');
   if (c.kind === 'pool') return { kind: 'pool', ref: '', name: 'Channel auto-fill pool' };
-  if (!['series', 'movie', 'wildcard'].includes(c.kind)) throw new HttpError(400, 'Unknown content kind');
+  if (c.kind === 'catalog') return catalogInput(c);
+  if (!['series', 'movie', 'wildcard', 'title'].includes(c.kind)) throw new HttpError(400, 'Unknown content kind');
   if (!c.ref) throw new HttpError(400, 'Missing title id or pattern');
   const out = { kind: c.kind, ref: String(c.ref), name: String(c.name || c.ref), poster: c.poster || '' };
   if (c.kind === 'wildcard') out.options = { types: normTypes(c.options?.types || c.types) };
+  else {
+    // Picked while browsing an addon: remember which, so its metadata is asked there and a restricted addon's
+    // titles only play on restricted channels. "title" is any other type an addon offers ("anime"...).
+    const o = {};
+    if (c.options?.addon) o.addon = addonBase(String(c.options.addon));
+    if (c.kind === 'title') {
+      const type = String(c.options?.type || c.type || '');
+      if (!TYPE_RE.test(type)) throw new HttpError(400, 'Missing the title\'s type');
+      o.type = type;
+    }
+    if (Object.keys(o).length) out.options = o;
+  }
   return out;
+}
+
+/** A whole addon catalog as a pool source: { addon, type, catalog, catalogName, extra: { genre }, limit }. */
+function catalogInput(c) {
+  const o = c.options || c;
+  const addon = addonBase(String(o.addon || ''));
+  const type = String(o.type || '');
+  const catalog = String(o.catalog || '');
+  if (!addon || !TYPE_RE.test(type) || !catalog) throw new HttpError(400, 'Pick an addon catalog');
+  const extra = {};
+  for (const [k, v] of Object.entries(o.extra || {})) if (k !== 'skip' && k !== 'search' && v !== '' && v != null) extra[String(k)] = String(v);
+  const limit = Math.min(500, Math.max(10, parseInt(o.limit, 10) || 100));
+  const catalogName = String(o.catalogName || c.name || catalog);
+  const query = Object.entries(extra).map(([k, v]) => `${k}=${v}`).join('&');
+  return {
+    kind: 'catalog',
+    ref: `${addon}|${type}|${catalog}${query ? `|${query}` : ''}`,
+    name: String(c.name || catalogSourceName(type, catalogName, extra)),
+    poster: '',
+    options: { addon, type, catalog, catalogName, extra, limit, ...(Array.isArray(o.excluded) ? { excluded: o.excluded.map(String) } : {}) },
+  };
 }
 
 function slotInput(b) {
@@ -147,7 +197,13 @@ async function applySettings(b) {
 }
 
 function channelDetail(c) {
-  return { ...c, art: `/art/${artFile(c)}`, sources: store.listSources(c.id), slots: store.listSlots(c.id) };
+  return { ...c, ref: channelRef(c), art: `/art/${artFile(c)}`, sources: store.listSources(c.id), slots: store.listSlots(c.id) };
+}
+
+/** Settings as the web UI sees them: no Nuvio tokens, PIN hash or key secret. */
+function publicSettings(s = store.getSettings()) {
+  const { accessPin, accessSecret, nuvio: n, ...rest } = s;
+  return { ...rest, nuvio: nuvio.publicNuvio(n), hasPin: !!accessPin };
 }
 
 // ---------------------------------------------------------------------------
@@ -182,8 +238,10 @@ function exportBackup({ includeSettings = false } = {}) {
     fill_mode: c.fill_mode, round_minutes: c.round_minutes, enabled: !!c.enabled, options: c.options,
     sources: store.listSources(c.id).map((s) => ({
       kind: s.kind, ref: s.ref, name: s.name, poster: s.poster,
-      // Wildcard matches are re-resolved on import; only the user's choices travel.
-      options: s.kind === 'wildcard' ? { types: s.options.types, excluded: s.options.excluded || [] } : {},
+      // Wildcard and catalog matches are re-resolved on import; only the user's choices travel.
+      options: s.kind === 'wildcard' ? { types: s.options.types, excluded: s.options.excluded || [] }
+        : s.kind === 'catalog' ? (({ resolved, resolvedAt, ...o }) => o)(s.options)
+          : (({ addon, type }) => ({ ...(addon ? { addon } : {}), ...(type ? { type } : {}) }))(s.options || {}),
     })),
     slots: store.listSlots(c.id).map((s) => ({ days: s.days, start: s.start, minutes: s.minutes, content: s.content, play_order: s.play_order })),
     progress: progressNow(c.id),
@@ -276,11 +334,16 @@ function deleteChannelOp(c) {
 async function addSourceOp(c, spec, { rebuildGuide = true } = {}) {
   const s = contentInput(spec);
   if (s.kind === 'pool') throw new HttpError(400, 'Pick a show, movie or wildcard');
+  if (s.options?.addon && !addonAllowed(s.options.addon, c)) {
+    throw new HttpError(400, isRestricted(c) ? 'That addon is marked unused' : 'That addon is restricted: make this a restricted channel first');
+  }
+  if (s.options?.addon && s.kind !== 'catalog') rememberMetaSource(s.options.type || s.kind, s.ref, s.options.addon);
   if (s.kind === 'wildcard' && spec.options?.excluded) s.options.excluded = spec.options.excluded.map(String);
   const dup = store.listSources(c.id).find((x) => x.kind === s.kind && x.ref.toLowerCase() === s.ref.toLowerCase());
   if (dup) throw new HttpError(409, `${s.name} is already in this channel`);
   const created = store.addSource(c.id, s);
   if (created.kind === 'wildcard') await resolveWildcard(created, { force: true });
+  if (created.kind === 'catalog') await resolveCatalog(created, c, { force: true });
   if (rebuildGuide) await rebuild(c.id);
   return store.getSource(created.id);
 }
@@ -288,8 +351,12 @@ async function addSourceOp(c, spec, { rebuildGuide = true } = {}) {
 async function updateSourceOp(c, s, b, { rebuildGuide = true } = {}) {
   const options = { ...s.options };
   if (Array.isArray(b.excluded)) options.excluded = b.excluded.map(String);
+  if (s.kind === 'catalog' && b.limit !== undefined) options.limit = Math.min(500, Math.max(10, parseInt(b.limit, 10) || 100));
   store.updateSourceOptions(s.id, options);
-  if (b.refresh) await resolveWildcard(store.getSource(s.id), { force: true });
+  if (b.refresh || (s.kind === 'catalog' && b.limit !== undefined)) {
+    if (s.kind === 'catalog') await resolveCatalog(store.getSource(s.id), c, { force: true });
+    else await resolveWildcard(store.getSource(s.id), { force: true });
+  }
   if (rebuildGuide) await rebuild(c.id);
   return store.getSource(s.id);
 }
@@ -435,9 +502,98 @@ export function registerApi(router) {
   }, A);
 
   // --- settings
-  router.get('/api/settings', (req, res) => send(res, 200, store.getSettings()), A);
+  router.get('/api/settings', (req, res) => send(res, 200, publicSettings()), A);
   router.put('/api/settings', async (req, res) => {
-    send(res, 200, await applySettings(await readJson(req)));
+    send(res, 200, publicSettings(await applySettings(await readJson(req))));
+  }, A);
+
+  // --- Nuvio server and the addons on its profiles
+  const nuvioErr = (fn) => async (req, res, params) => {
+    try {
+      await fn(req, res, params);
+    } catch (e) {
+      throw e instanceof HttpError ? e : new HttpError(e.status && e.status < 500 ? 400 : 502, e.message);
+    }
+  };
+  const addonList = () => listAddons().map((a) => ({
+    base: a.base, host: a.base.replace(/^(https?:\/\/[^/]+).*/, '$1'), name: a.name || a.manifest?.name || '', status: a.status, origin: a.origin,
+    profiles: a.profiles, error: a.error, description: a.manifest?.description || '',
+    resources: (a.manifest?.resources || []).map((r) => (typeof r === 'string' ? r : r?.name)).filter(Boolean),
+    types: [...new Set([...(a.manifest?.types || []), ...(a.manifest?.catalogs || []).map((c) => c.type)])].map((t) => ({ type: t, label: typeLabel(t) })),
+    catalogs: (a.manifest?.catalogs || []).length,
+  }));
+  router.get('/api/addons', (req, res) => send(res, 200, { nuvio: nuvio.publicNuvio(), addons: addonList(), statuses: ADDON_STATUSES }), A);
+  router.put('/api/addons/status', nuvioErr(async (req, res) => {
+    const { base, status } = await readJson(req);
+    setAddonStatus(String(base || ''), status);
+    clearStreams();
+    clearPrepared();
+    // Pools that use this addon's catalogs change with it.
+    for (const c of store.listChannels()) {
+      if (store.listSources(c.id).some((s) => s.options?.addon === base)) await rebuild(c.id).catch((e) => log.warn(`rebuild after addon change: ${e.message}`));
+    }
+    send(res, 200, { addons: addonList() });
+  }), A);
+  router.post('/api/addons/refresh', nuvioErr(async (req, res) => {
+    if (nuvio.nuvioConfig()?.refreshToken) await nuvio.sync();
+    await refreshManifests();
+    send(res, 200, { nuvio: nuvio.publicNuvio(), addons: addonList() });
+  }), A);
+  router.post('/api/nuvio/connect', nuvioErr(async (req, res) => {
+    const b = await readJson(req);
+    await nuvio.connect({ url: b.url, email: b.email, password: b.password });
+    await refreshManifests();
+    send(res, 200, { nuvio: nuvio.publicNuvio(), addons: addonList() });
+  }), A);
+  router.delete('/api/nuvio', (req, res) => {
+    nuvio.disconnect();
+    send(res, 200, { nuvio: null, addons: addonList() });
+  }, A);
+
+  // --- browsing addon catalogs (for filling a pool). ?channel=<id> includes restricted addons on restricted channels.
+  const browseRestricted = (u) => {
+    const id = u.searchParams.get('channel');
+    return id ? isRestricted(requireChannel(id)) : false;
+  };
+  router.get('/api/browse', nuvioErr(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    send(res, 200, { types: await catalogTree({ restricted: browseRestricted(u) }) });
+  }), A);
+  router.get('/api/browse/items', nuvioErr(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const extra = {};
+    for (const [k, v] of u.searchParams) if (k.startsWith('x.') && v) extra[k.slice(2)] = v;
+    const items = await catalogPage({
+      addon: u.searchParams.get('addon'), type: u.searchParams.get('type'), catalog: u.searchParams.get('catalog'),
+      extra, skip: Number(u.searchParams.get('skip')) || 0, restricted: browseRestricted(u),
+    });
+    send(res, 200, { items });
+  }), A);
+
+  // --- restricted channels: the PIN, per-profile addon URLs, and rotating every key
+  const accessInfo = (req) => {
+    const base = baseUrl(req);
+    return {
+      hasPin: hasPin(),
+      profiles: (nuvio.nuvioConfig()?.profiles || []).map((p) => {
+        const pre = `${base}/p/${profileKey(p.index)}`;
+        return { ...p, manifestUrl: `${pre}/manifest.json`, m3uUrl: `${pre}/playlist.m3u`, epgUrl: `${pre}/epg.xml` };
+      }),
+    };
+  };
+  router.get('/api/access', (req, res) => send(res, 200, accessInfo(req)), A);
+  router.put('/api/access/pin', nuvioErr(async (req, res) => {
+    const { pin } = await readJson(req);
+    if (pin !== '' && !PIN_RE.test(String(pin ?? ''))) throw new HttpError(400, 'The PIN must be 4 to 8 digits');
+    setPin(pin);
+    resetPinFailures();
+    send(res, 200, accessInfo(req));
+  }), A);
+  router.post('/api/access/rotate', (req, res) => {
+    rotateSecret();
+    // Restricted channels' old stream URLs stop working: stop them so nobody keeps watching on an old link.
+    for (const c of store.listChannels()) if (isRestricted(c)) stopRunner(c.id);
+    send(res, 200, accessInfo(req));
   }, A);
 
   // Try a stream addon against a well-known episode and report what the picker would accept.
@@ -526,8 +682,8 @@ export function registerApi(router) {
     const to = Number(u.searchParams.get('to')) || now + 6 * 3600e3;
     const live = new Map(runnerStatus().map((r) => [r.channelId, r]));
     const channels = store.listChannels().map((c) => ({
-      id: c.id, number: c.number, name: c.name, logo: c.logo, enabled: !!c.enabled, resolution: c.resolution,
-      live: live.get(c.id) || null,
+      id: c.id, ref: channelRef(c), number: c.number, name: c.name, logo: c.logo, enabled: !!c.enabled, resolution: c.resolution,
+      restricted: isRestricted(c), live: live.get(c.id) || null,
       items: store.epgRange(c.id, from, to).map((r) => ({
         id: r.id, start: r.start, end: r.end, type: r.type, title: r.title, label: itemLabel(r), episode_title: r.episode_title,
         season: r.season, episode: r.episode, poster: r.poster, description: r.description, origin: r.origin, truncated: !!r.truncated,
