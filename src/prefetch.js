@@ -113,7 +113,7 @@ export function preparedFor(item, channel) {
 
 /** The episodes a release's file holds when it is several in one, from its file name; null for one episode. */
 async function heldEpisodes(item, cand) {
-  const name = item.type === 'series' && fileNameOf(cand);
+  const name = item.season != null && fileNameOf(cand);
   if (!name) return null;
   try {
     return coveredEpisodes(item, name, playableEpisodes(await getMeta(item.type, item.meta_id), { includeSpecials: true }));

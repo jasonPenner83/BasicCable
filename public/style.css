@@ -176,3 +176,14 @@ label.check { display: inline-flex; align-items: center; gap: 6px; cursor: point
   main { padding: 16px; }
   .epg-chan .nm { display: none; }
 }
+
+/* Nuvio addons and restricted channels */
+input.pw { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); }
+.addon-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.addon-row { display: flex; gap: 12px; align-items: center; background: var(--panel-2); border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; padding: 8px 10px; }
+.addon-row .body { flex: 1; min-width: 0; }
+.addon-row.status-available { border-left-color: var(--ok); }
+.addon-row.status-restricted { border-left-color: var(--warn); }
+.addon-row.status-unused { opacity: .75; }
+.access-box { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.access-details { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }

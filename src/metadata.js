@@ -70,16 +70,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * such title".
  */
 async function fetchMeta(type, id, attempts = 3) {
-  for (let i = 1; ; i++) {
-    try {
-      const data = await fetchJson(`${metaBase()}/meta/${type}/${encodeURIComponent(id)}.json`);
-      return data.meta || null;
-    } catch (e) {
-      if (/HTTP 404\b/.test(e.message)) return null;
-      if (i >= attempts) throw e;
-      await sleep(700 * i);
+  let lastError = null;
+  for (const base of metaBases(type, id)) {
+    for (let i = 1; ; i++) {
+      try {
+        const data = await fetchJson(`${base}/meta/${type}/${encodeURIComponent(id)}.json`);
+        if (data.meta) return data.meta;
+        break; // this addon doesn't know it: ask the next one
+      } catch (e) {
+        if (/HTTP 404\b/.test(e.message)) break;
+        if (i >= attempts) { lastError = e; break; }
+        await sleep(700 * i);
+      }
     }
   }
+  if (lastError) throw lastError;
+  return null;
+}
+
+/**
+ * Remember which addon offered a title, so its metadata is asked there: titles from other addons have ids
+ * Cinemeta doesn't know ("kitsu:1376", "tmdb:603"), or types it doesn't serve ("anime").
+ */
+export function rememberMetaSource(type, id, base) {
+  if (!type || !id || !base) return;
+  const key = `metasrc:${type}:${id}`;
+  if (store.cacheGet(key, 365 * DAY) !== base) store.cacheSet(key, base);
+}
+
+/** Addons to ask for a title's metadata, in order: Cinemeta first for IMDb shows and movies, else the title's own. */
+function metaBases(type, id) {
+  const own = store.cacheGet(`metasrc:${type}:${id}`, 365 * DAY);
+  const standard = /^tt\d+$/.test(id) && (type === 'series' || type === 'movie');
+  return [...new Set((standard ? [metaBase(), own] : [own, metaBase()]).filter(Boolean))];
 }
 
 /**
@@ -164,9 +187,9 @@ export async function getMeta(type, id) {
  * (Planet Earth: "538 min" for 11 episodes); anything over 2.5 hours on a series is treated as a total and
  * divided by its episode count.
  */
-export function episodeRuntime(meta) {
+export function episodeRuntime(meta, episodic = meta.type === 'series') {
   const r = meta.runtime;
-  if (!r || meta.type !== 'series' || r <= 150) return r || null;
+  if (!r || !episodic || r <= 150) return r || null;
   const count = playableEpisodes(meta, { now: Infinity }).length;
   return count > 1 && r / count >= 5 ? Math.round(r / count) : r;
 }

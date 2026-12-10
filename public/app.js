@@ -77,8 +77,16 @@ function closeModal() { document.getElementById('modal').hidden = true; }
 document.getElementById('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-function stremioLink(channelId) {
-  return `stremio:///detail/tv/${encodeURIComponent(`basiccable:${channelId}`)}/${encodeURIComponent(`basiccable:${channelId}`)}`;
+/** `ref` is a channel's id, or for a restricted channel the id with its key (channel.ref from the API). */
+function stremioLink(ref) {
+  return `stremio:///detail/tv/${encodeURIComponent(`basiccable:${ref}`)}/${encodeURIComponent(`basiccable:${ref}`)}`;
+}
+
+const KIND_LABELS = { series: 'Show', movie: 'Movie', wildcard: 'Wildcard', pool: 'Pool', catalog: 'Catalog', title: 'Title' };
+const kindLabel = (spec) => (spec.kind === 'title' ? typeName(spec.options?.type) : KIND_LABELS[spec.kind] || spec.kind);
+function typeName(type) {
+  const known = { movie: 'Movie', series: 'Show', tv: 'TV', anime: 'Anime' };
+  return known[type] || String(type || '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 // ---------------------------------------------------------------- clock
@@ -211,7 +219,7 @@ async function showProgram(channel, it) {
           live ? h('span', { class: 'badge live' }, `LIVE · ${dur(t - it.start)} in`) : null),
         h('p', {}, it.description || ''),
         h('div', { class: 'row' },
-          h('a', { class: 'btn primary', href: stremioLink(channel.id) }, 'Open in Stremio'),
+          h('a', { class: 'btn primary', href: stremioLink(channel.ref || channel.id) }, 'Open in Stremio'),
           h('button', { class: 'btn', onclick: (e) => busy(e.currentTarget, () => loadCandidates(channel, it, candBox, true)) }, 'Which stream would play?'),
           h('button', { class: 'btn ghost', onclick: closeModal }, 'Close')))),
     candBox);
@@ -233,11 +241,13 @@ async function loadCandidates(channel, it, box, fresh) {
 // ---------------------------------------------------------------- channels
 
 async function viewChannels(id) {
-  const channels = await api('/api/channels');
+  const [channels, access] = await Promise.all([api('/api/channels'), api('/api/access').catch(() => ({ hasPin: false, profiles: [] }))]);
+  state.access = access;
   if (!id && channels.length) id = String(channels[0].id);
   const list = h('div', { class: 'chan-list' },
     channels.map((c) => h('a', { class: `chan-item${String(c.id) === id ? ' active' : ''}`, href: `#/channels/${c.id}` },
-      h('span', { class: 'num' }, c.number), h('span', {}, c.name), c.enabled ? null : h('span', { class: 'badge' }, 'off'))),
+      h('span', { class: 'num' }, c.number), h('span', {}, c.name), c.options?.access?.restricted ? h('span', { class: 'badge warn', title: 'Restricted channel' }, '🔒') : null,
+      c.enabled ? null : h('span', { class: 'badge' }, 'off'))),
     h('a', { class: `chan-item${id === 'new' ? ' active' : ''}`, href: '#/channels/new' }, h('span', { class: 'num' }, '+'), 'New channel'));
   const editor = h('div', {});
   $view.replaceChildren(h('h1', {}, 'Channels'), h('p', { class: 'sub' }, 'Each channel has an auto-fill pool (plays whenever no slot is active) and optional weekly time slots.'),
@@ -286,6 +296,8 @@ function channelForm(ch) {
     noRepeatDays: h('input', { type: 'number', min: 0, max: 60, step: 0.5, value: o.noRepeatDays ?? 3 }),
     enabled: h('input', { type: 'checkbox', checked: !!c.enabled }),
   };
+  const acc = { restricted: false, pin: true, profiles: [], ...(o.access || {}) };
+  const accessBox = accessFields(acc);
   const save = async (btn) => busy(btn, async () => {
     const body = {
       name: f.name.value, logo: f.logo.value, resolution: Number(f.resolution.value), fallback: f.fallback.value,
@@ -295,6 +307,7 @@ function channelForm(ch) {
         avoidDolbyVision: f.avoidDolbyVision.checked, includeSpecials: f.includeSpecials.checked, keepPartsTogether: f.keepPartsTogether.checked,
         preferHdr: f.preferHdr.checked, preferHdr10: f.preferHdr10.checked, upNextOverlay: f.upNextOverlay.checked, noRepeatDays: f.noRepeatDays.value,
         commercialsPerBreak: o.commercialsPerBreak || 0, commercialBundles: o.commercialBundles || [],
+        access: accessBox.value(),
       },
     };
     if (f.number.value) body.number = Number(f.number.value);
@@ -325,8 +338,32 @@ function channelForm(ch) {
       h('label', { class: 'check', title: 'Among releases at the chosen resolution, pick HDR (HDR10, HDR10+, HLG) over SDR' }, f.preferHdr, 'Prefer HDR'),
       h('label', { class: 'check', title: 'Among releases at the chosen resolution, pick HDR10 / HDR10+ first' }, f.preferHdr10, 'Prefer HDR10'),
       h('label', { class: 'check', title: 'In the last minute of each program, a box in the corner shows what is on next and after that. That minute is re-encoded (some CPU, and a brief hand-over some players notice); skipped for HDR programs' }, f.upNextOverlay, 'Show "Up next" in the last minute'),
-      h('span', { class: 'spacer' }),
+      h('span', { class: 'spacer' })),
+    accessBox.el,
+    h('div', { class: 'row', style: { marginTop: '14px' } }, h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget) }, ch ? 'Save' : 'Create channel')));
+}
+
+/** The "Restricted channel" part of the channel form: PIN and/or Nuvio profiles. */
+function accessFields(acc) {
+  const restricted = h('input', { type: 'checkbox', checked: !!acc.restricted });
+  const pin = h('input', { type: 'checkbox', checked: acc.pin !== false });
+  const profiles = (state.access?.profiles || []).map((p) => ({ p, box: h('input', { type: 'checkbox', checked: (acc.profiles || []).includes(p.index) }) }));
+  const details = h('div', { class: 'access-details' },
+    h('label', { class: 'check' }, pin, 'Unlocks with the PIN'),
+    state.access?.hasPin ? null : h('span', { class: 'hint' }, 'No PIN set yet: set one under ', h('a', { href: '#/settings' }, 'Settings → Restricted channels'), '.'),
+    profiles.length
+      ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Always visible to these Nuvio profiles:'),
+        profiles.map(({ p, box }) => h('label', { class: 'check' }, box, p.name)))
+      : h('span', { class: 'hint' }, 'Connect your Nuvio server in Settings to also allow specific profiles.'),
+    h('p', { class: 'hint' }, 'Restricted channels are hidden from the plain addon and playlist. A listed profile sees them through its own addon URL (on the Connect page). Anyone else searches the PIN in Stremio\'s "Basic Cable · Restricted" catalog, or adds ?pin= to the playlist URL. Only restricted channels can use addons marked "restricted".'));
+  const sync = () => { details.hidden = !restricted.checked; };
+  restricted.addEventListener('change', sync);
+  sync();
+  return {
+    el: h('div', { class: 'access-box' }, h('label', { class: 'check' }, restricted, h('b', {}, 'Restricted channel')), details),
+    value: () => ({ restricted: restricted.checked, pin: pin.checked, profiles: profiles.filter((x) => x.box.checked).map((x) => x.p.index) }),
+  };
 }
 
 // --- title search (used for the pool and for slots)
@@ -358,7 +395,7 @@ function titlePicker(onPick, { allowWildcard = true, pickLabel = 'Add' } = {}) {
         poster(r.poster),
         h('div', { class: 'body' },
           h('div', { class: 'name' }, r.name),
-          h('div', { class: 'muted', style: { fontSize: '12px' } }, `${r.type === 'series' ? 'Show' : 'Movie'}${r.releaseInfo ? ` · ${r.releaseInfo}` : ''}`),
+          h('div', { class: 'muted', style: { fontSize: '12px' } }, `${typeName(r.type)}${r.releaseInfo ? ` · ${r.releaseInfo}` : ''}`),
           h('button', { class: 'btn small', onclick: (e) => busy(e.currentTarget, () => onPick({ kind: r.type, ref: r.id, name: r.name, poster: r.poster })) }, pickLabel))))) : h('p', { class: 'muted' }, 'Nothing found.'));
     } else {
       const types = type === 'all' ? 'series,movie' : type;
@@ -379,8 +416,8 @@ function titlePicker(onPick, { allowWildcard = true, pickLabel = 'Add' } = {}) {
 
 function sourceCard(ch, s) {
   const remove = (btn) => busy(btn, async () => { await api(`/api/channels/${ch.id}/sources/${s.id}`, { method: 'DELETE' }); toast(`Removed ${s.name}`); route(); });
-  const kindLabel = { series: 'Show', movie: 'Movie', wildcard: 'Wildcard' }[s.kind];
   let extra = null;
+  if (s.kind === 'catalog') extra = catalogMatches(ch, s);
   if (s.kind === 'wildcard') {
     const excluded = new Set(s.options.excluded || []);
     const resolved = s.options.resolved || [];
@@ -397,24 +434,132 @@ function sourceCard(ch, s) {
       h('button', { class: 'btn small ghost', style: { marginTop: '4px' }, onclick: (e) => busy(e.currentTarget, async () => { await api(`/api/channels/${ch.id}/sources/${s.id}`, { method: 'PUT', body: { refresh: true } }); route(); }) }, 'Re-scan matches'));
   }
   return h('div', { class: 'source' },
-    s.kind === 'wildcard' ? h('div', { class: 'ph' }, '*') : poster(s.poster),
+    s.kind === 'wildcard' ? h('div', { class: 'ph' }, '*') : s.kind === 'catalog' ? h('div', { class: 'ph' }, '☰') : poster(s.poster),
     h('div', { class: 'body' },
-      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('div', { class: 'name', style: { flex: 1 } }, s.name), h('span', { class: 'badge' }, kindLabel)),
+      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('div', { class: 'name', style: { flex: 1 }, title: s.name }, s.name), h('span', { class: 'badge' }, kindLabel(s))),
       extra,
       h('button', { class: 'btn small danger ghost', onclick: (e) => remove(e.currentTarget) }, 'Remove')));
 }
 
+/** A catalog source's current titles, each one untickable, plus how many to take and a re-scan. */
+function catalogMatches(ch, s) {
+  const excluded = new Set(s.options.excluded || []);
+  const resolved = s.options.resolved || [];
+  const put = (body) => api(`/api/channels/${ch.id}/sources/${s.id}`, { method: 'PUT', body });
+  const limit = h('select', { onchange: (e) => busy(null, async () => { await put({ limit: Number(e.target.value) }); toast('Catalog re-scanned'); route(); }) },
+    [25, 50, 100, 200, 500].map((n) => h('option', { value: n, selected: n === (s.options.limit || 100) }, `Top ${n}`)));
+  return h('div', {},
+    h('div', { class: 'muted', style: { fontSize: '12px' } }, `${resolved.length - resolved.filter((r) => excluded.has(r.id)).length} of ${resolved.length} titles active · refreshed daily`),
+    h('div', { class: 'matches' }, resolved.map((r) => h('label', { class: 'check' },
+      h('input', {
+        type: 'checkbox', checked: !excluded.has(r.id),
+        onchange: async (e) => {
+          if (e.target.checked) excluded.delete(r.id); else excluded.add(r.id);
+          try { await put({ excluded: [...excluded] }); toast('Schedule updated'); } catch (err) { toast(err.message, true); }
+        },
+      }), r.name))),
+    h('div', { class: 'row', style: { marginTop: '4px' } }, limit,
+      h('button', { class: 'btn small ghost', onclick: (e) => busy(e.currentTarget, async () => { await put({ refresh: true }); route(); }) }, 'Re-scan')));
+}
+
+/**
+ * Browse the addons' catalogs: pick a content type (Movies, Series, Anime...), a catalog (Popular, Top...),
+ * and its filters (genre...). Add single titles, or the whole catalog as a source that refreshes daily.
+ */
+function catalogBrowser(ch, onPick, { pickLabel = 'Add', allowCatalog = true } = {}) {
+  const wrap = h('div', {}, h('p', { class: 'muted' }, 'Loading catalogs…'));
+  const query = ch ? `?channel=${ch.id}` : '';
+  api(`/api/browse${query}`).then(({ types }) => {
+    if (!types.length) {
+      wrap.replaceChildren(h('div', { class: 'empty' }, 'No catalogs to browse. Connect Nuvio and mark addons as available under ', h('a', { href: '#/settings' }, 'Settings'), '.'));
+      return;
+    }
+    let type = types[0];
+    let cat = null;
+    let skip = 0;
+    const typeSeg = h('div', { class: 'seg', style: { flexWrap: 'wrap' } });
+    const catSel = h('select', {});
+    const filters = h('div', { class: 'row' });
+    const grid = h('div', { class: 'results' });
+    const more = h('button', { class: 'btn small', hidden: true }, 'Load more');
+    const limit = h('select', {}, [25, 50, 100, 200, 500].map((n) => h('option', { value: n, selected: n === 100 }, `Top ${n}`)));
+    const addAll = h('button', { class: 'btn primary small' }, `${pickLabel} whole catalog`);
+    const extra = () => Object.fromEntries([...filters.querySelectorAll('select')].filter((x) => x.value).map((x) => [x.name, x.value]));
+    const setType = (t) => {
+      type = t;
+      typeSeg.replaceChildren(...types.map((x) => h('button', { class: x === type ? 'on' : '', onclick: () => setType(x) }, `${x.label} (${x.catalogs.length})`)));
+      catSel.replaceChildren(...type.catalogs.map((c, i) => h('option', { value: i }, `${c.name} · ${c.addonName}${c.restricted ? ' 🔒' : ''}`)));
+      setCat(type.catalogs[0]);
+    };
+    const setCat = (c) => {
+      cat = c;
+      filters.replaceChildren(...cat.filters.filter((f) => f.options.length).map((f) => h('label', { class: 'field' }, f.name[0].toUpperCase() + f.name.slice(1),
+        h('select', { name: f.name, onchange: () => load(true) }, f.required ? null : h('option', { value: '' }, 'All'), f.options.map((o) => h('option', { value: o }, o))))));
+      load(true);
+    };
+    const load = (reset) => busy(reset ? null : more, async () => {
+      if (reset) { skip = 0; grid.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); }
+      const qs = new URLSearchParams({ addon: cat.addon, type: type.type, catalog: cat.id, skip: String(skip) });
+      if (ch) qs.set('channel', ch.id);
+      for (const [k, v] of Object.entries(extra())) qs.set(`x.${k}`, v);
+      const { items } = await api(`/api/browse/items?${qs}`);
+      if (reset) grid.replaceChildren();
+      skip += items.length;
+      more.hidden = !items.length;
+      if (reset && !items.length) grid.replaceChildren(h('p', { class: 'muted' }, 'This catalog is empty.'));
+      grid.append(...items.map((r) => h('div', { class: 'result' }, poster(r.poster),
+        h('div', { class: 'body' },
+          h('div', { class: 'name' }, r.name),
+          h('div', { class: 'muted', style: { fontSize: '12px' } }, `${typeName(r.type)}${r.releaseInfo ? ` · ${r.releaseInfo}` : ''}`),
+          h('button', {
+            class: 'btn small',
+            onclick: (e) => busy(e.currentTarget, () => onPick(r.type === 'series' || r.type === 'movie'
+              ? { kind: r.type, ref: r.id, name: r.name, poster: r.poster, options: { addon: cat.addon } }
+              : { kind: 'title', ref: r.id, name: r.name, poster: r.poster, options: { addon: cat.addon, type: r.type } })),
+          }, pickLabel)))));
+    }).catch((e) => grid.replaceChildren(h('p', { class: 'muted' }, e.message)));
+    catSel.addEventListener('change', () => setCat(type.catalogs[Number(catSel.value)]));
+    more.addEventListener('click', () => load(false));
+    addAll.addEventListener('click', () => busy(addAll, () => onPick({
+      kind: 'catalog', options: { addon: cat.addon, type: type.type, catalog: cat.id, catalogName: cat.name, extra: extra(), limit: Number(limit.value) },
+    })));
+    setType(type);
+    wrap.replaceChildren(
+      typeSeg,
+      h('div', { class: 'row', style: { marginTop: '10px', alignItems: 'flex-end' } },
+        h('label', { class: 'field' }, 'Catalog', catSel), filters, h('span', { class: 'spacer' }),
+        allowCatalog ? h('div', { class: 'row' }, limit, addAll) : null),
+      allowCatalog ? h('p', { class: 'hint' }, 'A whole catalog keeps its top titles in the pool and picks up changes daily (e.g. what\'s popular now).') : null,
+      grid, h('div', { class: 'row', style: { marginTop: '10px' } }, more));
+  }).catch((e) => wrap.replaceChildren(h('div', { class: 'empty' }, e.message)));
+  return wrap;
+}
+
+/** Search (Cinemeta), wildcard, or browse the addons' catalogs. */
+function contentPicker(ch, onPick, opts = {}) {
+  const body = h('div', {});
+  const seg = h('div', { class: 'seg' });
+  const set = (m) => {
+    seg.replaceChildren(
+      h('button', { class: m === 'search' ? 'on' : '', onclick: () => set('search') }, 'Search & wildcards'),
+      h('button', { class: m === 'browse' ? 'on' : '', onclick: () => set('browse') }, 'Browse addons'));
+    body.replaceChildren(m === 'search' ? titlePicker(onPick, opts) : catalogBrowser(ch, onPick, opts));
+  };
+  set('search');
+  return h('div', {}, h('div', { class: 'row', style: { marginBottom: '10px' } }, seg), body);
+}
+
 function poolPanel(ch) {
   const add = async (spec) => {
-    await api(`/api/channels/${ch.id}/sources`, { method: 'POST', body: spec });
-    toast(`Added ${spec.name}`);
+    const created = await api(`/api/channels/${ch.id}/sources`, { method: 'POST', body: spec });
+    toast(`Added ${created.name || spec.name}`);
     route();
   };
   return h('div', { class: 'panel' },
     h('h2', {}, 'Auto-fill pool'),
     h('p', { class: 'hint', style: { marginTop: '-6px', marginBottom: '12px' } }, 'Fills every hour that has no time slot. Shows play their episodes in order and remember where they left off.'),
     ch.sources.length ? h('div', { class: 'sources' }, ch.sources.map((s) => sourceCard(ch, s))) : h('div', { class: 'empty' }, 'The pool is empty. Search below to add shows, movies or a wildcard.'),
-    h('div', { style: { marginTop: '16px' } }, titlePicker(add)));
+    h('div', { style: { marginTop: '16px' } }, contentPicker(ch, add)));
 }
 
 function slotsPanel(ch) {
@@ -437,7 +582,7 @@ function slotsPanel(ch) {
       ch.slots.map((s) => h('tr', {},
         h('td', {}, daysCell(s.days)),
         h('td', {}, `${s.start}–${endOf(s)}`, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${s.minutes} min`)),
-        h('td', {}, s.content.name, ' ', h('span', { class: 'badge' }, { series: 'Show', movie: 'Movie', wildcard: 'Wildcard', pool: 'Pool' }[s.content.kind])),
+        h('td', {}, s.content.name, ' ', h('span', { class: 'badge' }, kindLabel(s.content))),
         h('td', {}, s.content.kind === 'movie' ? '—' : s.play_order === 'random' ? 'Random' : 'In order'),
         h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
           h('button', { class: 'btn small ghost', onclick: () => slotEditor(ch, s) }, 'Edit'),
@@ -521,10 +666,10 @@ function slotEditor(ch, slot) {
   const order = h('select', {}, h('option', { value: 'sequential', selected: s.play_order !== 'random' }, 'Episodes in order'), h('option', { value: 'random', selected: s.play_order === 'random' }, 'Random episodes'));
   let content = s.content;
   const chosen = h('div', { class: 'row' });
-  const showChosen = () => chosen.replaceChildren(h('b', {}, 'Plays: '), content ? h('span', {}, content.name, ' ', h('span', { class: 'badge' }, content.kind)) : h('span', { class: 'muted' }, 'nothing picked yet'),
+  const showChosen = () => chosen.replaceChildren(h('b', {}, 'Plays: '), content ? h('span', {}, content.name || 'Catalog', ' ', h('span', { class: 'badge' }, kindLabel(content))) : h('span', { class: 'muted' }, 'nothing picked yet'),
     h('button', { class: 'btn small', onclick: () => { content = { kind: 'pool', ref: '', name: 'Channel auto-fill pool' }; showChosen(); } }, 'Use the auto-fill pool'));
   showChosen();
-  const picker = titlePicker(async (spec) => { content = spec; showChosen(); toast(`Picked ${spec.name}`); }, { pickLabel: 'Pick' });
+  const picker = contentPicker(ch, async (spec) => { content = spec; showChosen(); toast(`Picked ${spec.name || 'the catalog'}`); }, { pickLabel: 'Pick' });
   const save = (btn) => busy(btn, async () => {
     const body = { days: dayBoxes.filter((b) => b.checked).map((b) => Number(b.value)), start: start.value, minutes: Number(minutes.value), content, play_order: order.value };
     if (slot) await api(`/api/channels/${ch.id}/slots/${slot.id}`, { method: 'PUT', body });
@@ -553,7 +698,7 @@ function slotEditor(ch, slot) {
 
 function dangerPanel(ch) {
   return h('div', { class: 'panel row' },
-    h('a', { class: 'btn', href: stremioLink(ch.id) }, 'Open in Stremio'),
+    h('a', { class: 'btn', href: stremioLink(ch.ref || ch.id) }, 'Open in Stremio'),
     h('button', { class: 'btn', onclick: (e) => busy(e.currentTarget, async () => { await api(`/api/channels/${ch.id}/rebuild`, { method: 'POST' }); toast('Upcoming guide rebuilt'); }) }, 'Rebuild upcoming guide'),
     h('span', { class: 'spacer' }),
     h('button', {
@@ -923,7 +1068,102 @@ async function viewSettings() {
       h('label', { class: 'check', style: { marginTop: '14px' } }, oneStream, 'One stream per viewer IP'),
       h('p', { class: 'hint' }, 'Each device watches one channel at a time. Switching channels releases the previous one right away, and stops it if nobody else is watching, instead of leaving it running for a minute.')),
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget) }, 'Save settings')),
+    nuvioPanel(), accessPanel(s),
     backupPanel());
+}
+
+const STATUS_LABELS = { available: 'Available', restricted: 'Restricted', unused: 'Unused' };
+
+/** Nuvio server sign-in, its profiles, and every addon found on them with its status. */
+function nuvioPanel() {
+  const panel = h('div', { class: 'panel', style: { marginTop: '16px' } }, h('p', { class: 'muted' }, 'Loading…'));
+  const render = ({ nuvio, addons, statuses }) => {
+    const profileName = (i) => nuvio?.profiles?.find((p) => p.index === i)?.name || `Profile ${i}`;
+    let top;
+    if (!nuvio || !nuvio.signedIn) {
+      const url = h('input', { type: 'url', value: nuvio?.url || '', placeholder: 'https://nuvio.example.com', style: { width: '100%' } });
+      const email = h('input', { type: 'text', value: nuvio?.email || '', placeholder: 'you@example.com', autocomplete: 'username' });
+      const password = h('input', { type: 'password', autocomplete: 'current-password' });
+      password.className = 'pw';
+      const connect = (btn) => busy(btn, async () => {
+        render({ ...(await api('/api/nuvio/connect', { method: 'POST', body: { url: url.value, email: email.value, password: password.value } })), statuses });
+        toast('Connected to Nuvio');
+      });
+      top = h('div', {},
+        nuvio?.error ? h('p', { class: 'hint', style: { color: 'var(--warn)' } }, nuvio.error) : null,
+        h('label', { class: 'field' }, 'Nuvio server (the Backend URL your Nuvio apps use)', url),
+        h('div', { class: 'grid-form', style: { marginTop: '10px' } },
+          h('label', { class: 'field' }, 'Account email', email),
+          h('label', { class: 'field' }, 'Password', password)),
+        h('p', { class: 'hint' }, 'Used once to sign in. Basic Cable keeps only the session token, never the password.'),
+        h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'btn primary', onclick: (e) => connect(e.currentTarget) }, 'Connect')));
+    } else {
+      top = h('div', {},
+        h('div', { class: 'row' },
+          h('span', {}, `Signed in as ${nuvio.email} on ${nuvio.url}`),
+          h('span', { class: 'spacer' }),
+          h('button', { class: 'btn small', onclick: (e) => busy(e.currentTarget, async () => { render({ ...(await api('/api/addons/refresh', { method: 'POST' })), statuses }); toast('Addons re-read from Nuvio'); }) }, 'Sync now'),
+          h('button', { class: 'btn small ghost danger', onclick: (e) => busy(e.currentTarget, async () => { if (!confirm('Disconnect Nuvio? Addons stay listed with their status.')) return; render({ ...(await api('/api/nuvio', { method: 'DELETE' })), statuses }); }) }, 'Disconnect')),
+        nuvio.error ? h('p', { class: 'hint', style: { color: 'var(--warn)' } }, nuvio.error) : null,
+        h('p', { class: 'hint' }, `Profiles: ${(nuvio.profiles || []).map((p) => `${p.name}${p.usesPrimaryAddons ? ' (uses main profile\'s addons)' : ''}`).join(', ') || 'none'}`,
+          nuvio.lastSync ? ` · last synced ${fmtDay(nuvio.lastSync)} ${fmtTime(nuvio.lastSync)}` : '', ' · re-read daily.'));
+    }
+    const setStatus = (a, status) => busy(null, async () => {
+      const r = await api('/api/addons/status', { method: 'PUT', body: { base: a.base, status } });
+      render({ nuvio, addons: r.addons, statuses });
+      toast(`${a.name || a.host}: ${STATUS_LABELS[status]}`);
+    });
+    const rows = addons.map((a) => h('div', { class: `addon-row status-${a.status}` },
+      h('div', { class: 'body' },
+        h('div', { class: 'row' }, h('b', {}, a.name || a.host), h('span', { class: 'muted', style: { fontSize: '12px' } }, a.host),
+          a.origin === 'meta' ? h('span', { class: 'badge' }, 'metadata addon') : null,
+          a.origin === 'nuvio' && !a.profiles.length ? h('span', { class: 'badge warn' }, 'no longer in Nuvio') : null,
+          a.error ? h('span', { class: 'badge warn', title: a.error }, 'unreachable') : null),
+        h('div', { class: 'muted', style: { fontSize: '12px' } },
+          [a.resources.length ? `Provides ${a.resources.join(', ')}` : '',
+            a.types.length ? `Types: ${a.types.map((t) => t.label).join(', ')}` : '',
+            a.catalogs ? `${a.catalogs} catalog${a.catalogs === 1 ? '' : 's'}` : '',
+            a.profiles.length ? `In ${a.profiles.map(profileName).join(', ')}` : ''].filter(Boolean).join(' · '))),
+      a.origin === 'meta' ? h('span', { class: 'muted', style: { fontSize: '12px' } }, 'Always available')
+        : h('div', { class: 'seg' }, statuses.map((st) => h('button', { class: a.status === st ? 'on' : '', onclick: () => a.status !== st && setStatus(a, st) }, STATUS_LABELS[st])))));
+    panel.replaceChildren(
+      h('h2', {}, 'Nuvio addons'),
+      h('p', { class: 'hint', style: { marginTop: '-6px', marginBottom: '12px' } },
+        'Reads the addons installed on every profile of your self-hosted Nuvio server. Available: used on every channel (stream addons are asked for streams, catalogs can be browsed). ',
+        'Restricted: only on restricted channels. Unused: ignored. New addons start as unused.'),
+      top,
+      addons.length ? h('div', { class: 'addon-list' }, rows) : null);
+  };
+  api('/api/addons').then(render).catch((e) => panel.replaceChildren(h('h2', {}, 'Nuvio addons'), h('p', { class: 'hint' }, e.message)));
+  return panel;
+}
+
+/** The PIN for restricted channels, and starting over with new keys. */
+function accessPanel(s) {
+  const pin = h('input', { type: 'password', inputmode: 'numeric', maxlength: 8, placeholder: s.hasPin ? '••••' : '4 to 8 digits', autocomplete: 'new-password' });
+  pin.className = 'pw';
+  const status = h('span', { class: 'muted' }, s.hasPin ? 'A PIN is set.' : 'No PIN set.');
+  const savePin = (btn, value) => busy(btn, async () => {
+    const r = await api('/api/access/pin', { method: 'PUT', body: { pin: value } });
+    status.textContent = r.hasPin ? 'A PIN is set.' : 'No PIN set.';
+    pin.value = '';
+    toast(value ? 'PIN saved' : 'PIN removed');
+  });
+  const rotate = (btn) => busy(btn, async () => {
+    if (!confirm('Make new keys? Every profile addon URL and restricted channel link handed out so far stops working, and has to be installed again.')) return;
+    await api('/api/access/rotate', { method: 'POST' });
+    toast('New keys made: reinstall the profile addon URLs from the Connect page');
+  });
+  return h('div', { class: 'panel' },
+    h('h2', {}, 'Restricted channels'),
+    h('p', { class: 'hint', style: { marginTop: '-6px', marginBottom: '12px' } },
+      'Mark a channel as restricted in its settings. It then needs this PIN, or one of the Nuvio profiles you allow (each profile has its own addon URL on the Connect page). Five wrong PINs from one device lock PIN entry for 15 minutes.'),
+    h('div', { class: 'row' }, h('label', { class: 'field' }, 'PIN', pin),
+      h('button', { class: 'btn', onclick: (e) => savePin(e.currentTarget, pin.value.trim()) }, 'Set PIN'),
+      h('button', { class: 'btn ghost', onclick: (e) => savePin(e.currentTarget, '') }, 'Remove PIN'), status),
+    h('div', { class: 'row', style: { marginTop: '12px' } },
+      h('button', { class: 'btn ghost danger', onclick: (e) => rotate(e.currentTarget) }, 'Make new keys'),
+      h('span', { class: 'hint' }, 'Revokes every restricted link and profile URL, e.g. if one was shared by mistake.')));
 }
 
 function backupPanel() {
@@ -974,7 +1214,7 @@ function backupPanel() {
 // ---------------------------------------------------------------- connect
 
 async function viewConnect() {
-  const i = await api('/api/info');
+  const [i, access] = await Promise.all([api('/api/info'), api('/api/access').catch(() => ({ hasPin: false, profiles: [] }))]);
   const copyRow = (label, value, extra) => h('div', { style: { marginBottom: '14px' } },
     h('div', { class: 'muted', style: { fontSize: '12px', marginBottom: '4px' } }, label),
     h('div', { class: 'copy' }, h('input', { type: 'text', value, readonly: true, onclick: (e) => e.target.select() }),
@@ -992,7 +1232,16 @@ async function viewConnect() {
     h('div', { class: 'panel' },
       h('h2', {}, 'IPTV players (VLC, Kodi, TiviMate, Jellyfin, Plex…)'),
       copyRow('M3U playlist', i.m3uUrl),
-      copyRow('XMLTV guide', i.epgUrl)),
+      copyRow('XMLTV guide', i.epgUrl),
+      access.hasPin ? h('p', { class: 'hint' }, 'Add ?pin=<your PIN> to both URLs to include the channels the PIN unlocks.') : null),
+    access.profiles.length ? h('div', { class: 'panel' },
+      h('h2', {}, 'Nuvio profiles'),
+      h('p', { class: 'hint', style: { marginTop: '-6px', marginBottom: '12px' } },
+        'Install each profile\'s own addon URL in that Nuvio profile. It shows the regular channels plus the restricted ones you allowed for that profile. Treat these URLs like passwords.'),
+      access.profiles.map((p) => h('div', {},
+        h('h3', {}, p.name),
+        copyRow('Addon manifest URL', p.manifestUrl),
+        copyRow('M3U playlist', p.m3uUrl)))) : null,
     h('div', { class: 'panel' },
       h('h2', {}, 'Server'),
       h('div', { class: 'muted' }, `ffmpeg: ${i.ffmpeg.ok ? `${i.ffmpeg.version}${i.ffmpeg.burst ? '' : ' (old version: tuning in is slower)'}` : `not found — ${i.ffmpeg.error}`}`),
