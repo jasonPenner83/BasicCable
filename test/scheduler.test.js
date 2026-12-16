@@ -735,3 +735,15 @@ test('a combined file is allowed its length: maxItemLength counts its episodes, 
   const fixed = await repairGuide({ now });
   assert.ok(!fixed.some((f) => /Daybreak/.test(f)), fixed.join('\n'));
 });
+
+test('a show set to start at a later season never airs the seasons before it', async () => {
+  const ch = store.createChannel({ name: 'From S3', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt002', name: 'Drama', options: { fromSeason: 3 } });
+  const now = DateTime.fromISO('2026-10-14T10:00', { zone: ZONE }).toMillis();
+  await buildChannel(ch.id, { now });
+  const rows = store.epgRange(ch.id, 0, Infinity);
+  assert.ok(rows.length > 8, 'the guide wraps around season 3');
+  assert.equal(rows[0].video_id, 'tt002:3:1');
+  assert.ok(rows.every((r) => r.season === 3));
+  assertContiguous(rows);
+});

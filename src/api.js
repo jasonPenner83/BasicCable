@@ -2,7 +2,7 @@ import { store } from './db.js';
 import { config, log } from './config.js';
 import { send, readJson, baseUrl, HttpError } from './http.js';
 import { search, expandWildcard, fetchJson } from './metadata.js';
-import { buildChannel, resolveWildcard, itemLabel, contentMinutes } from './scheduler.js';
+import { buildChannel, resolveWildcard, itemLabel, contentMinutes, seasonFloor } from './scheduler.js';
 import { findStreams, rankStreams, addonBase, clearStreams, RESOLUTIONS } from './picker.js';
 import { clearPrepared } from './prefetch.js';
 import { artFile } from './art.js';
@@ -98,6 +98,7 @@ function contentInput(c) {
     // titles only play on restricted channels. "title" is any other type an addon offers ("anime"...).
     const o = {};
     if (c.options?.addon) o.addon = addonBase(String(c.options.addon));
+    if (c.kind !== 'movie' && seasonFloor(c.options?.fromSeason)) o.fromSeason = seasonFloor(c.options.fromSeason);
     if (c.kind === 'title') {
       const type = String(c.options?.type || c.type || '');
       if (!TYPE_RE.test(type)) throw new HttpError(400, 'Missing the title\'s type');
@@ -352,6 +353,11 @@ async function updateSourceOp(c, s, b, { rebuildGuide = true } = {}) {
   const options = { ...s.options };
   if (Array.isArray(b.excluded)) options.excluded = b.excluded.map(String);
   if (s.kind === 'catalog' && b.limit !== undefined) options.limit = Math.min(500, Math.max(10, parseInt(b.limit, 10) || 100));
+  if (['series', 'title'].includes(s.kind) && b.fromSeason !== undefined) {
+    // 0, 1 or empty plays every season again.
+    if (seasonFloor(b.fromSeason)) options.fromSeason = seasonFloor(b.fromSeason);
+    else delete options.fromSeason;
+  }
   store.updateSourceOptions(s.id, options);
   if (b.refresh || (s.kind === 'catalog' && b.limit !== undefined)) {
     if (s.kind === 'catalog') await resolveCatalog(store.getSource(s.id), c, { force: true });

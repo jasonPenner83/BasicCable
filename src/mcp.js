@@ -162,7 +162,7 @@ function slotLabel(s) {
 }
 
 function sourceLabel(s) {
-  if (s.kind !== 'wildcard') return `${s.name} (${s.kind === 'series' ? 'show' : 'movie'}, ${s.ref})`;
+  if (s.kind !== 'wildcard') return `${s.name} (${s.kind === 'series' ? 'show' : 'movie'}, ${s.ref}${s.options?.fromSeason ? `, from season ${s.options.fromSeason}` : ''})`;
   const resolved = s.options.resolved || [];
   const excluded = new Set(s.options.excluded || []);
   const active = resolved.filter((r) => !excluded.has(r.id));

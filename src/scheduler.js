@@ -37,6 +37,12 @@ export async function resolveWildcard(source, { force = false } = {}) {
   }
 }
 
+/** A source's first season to play, or 0 for all of them. */
+export function seasonFloor(v) {
+  const n = parseInt(v, 10);
+  return n > 1 ? n : 0;
+}
+
 /** Turn a content spec ({kind, ref}) into a list of titles ({id, type, name}). */
 async function titlesFor(spec, channel) {
   if (spec.kind === 'wildcard') return resolveWildcard(spec);
@@ -44,19 +50,27 @@ async function titlesFor(spec, channel) {
   // Picked from a restricted (or since unused) addon: only where that addon may be used.
   if (spec.options?.addon && !addonAllowed(spec.options.addon, channel)) return [];
   // A title of another type an addon offers ("anime", "documentary"...): its type travels in options.
-  if (spec.kind === 'title') return [{ id: spec.ref, type: spec.options?.type || 'movie', name: spec.name, poster: spec.poster }];
-  return [{ id: spec.ref, type: spec.kind, name: spec.name, poster: spec.poster }];
+  // A show can start at a later season ("TNG from season 3"): earlier seasons never air.
+  const fromSeason = seasonFloor(spec.options?.fromSeason);
+  const extra = fromSeason ? { fromSeason } : {};
+  if (spec.kind === 'title') return [{ id: spec.ref, type: spec.options?.type || 'movie', name: spec.name, poster: spec.poster, ...extra }];
+  return [{ id: spec.ref, type: spec.kind, name: spec.name, poster: spec.poster, ...extra }];
 }
 
 /** Load episode lists/runtimes for every title the channel can play. */
 async function loadLibrary(titles, channel) {
   const lib = new Map();
+  // The same show listed twice (pool and a slot...) loads once, with the lowest season floor of its listings.
+  const floors = new Map();
+  for (const t of titles) floors.set(t.id, Math.min(floors.has(t.id) ? floors.get(t.id) : Infinity, t.fromSeason || 0));
+  titles = titles.map((t) => ({ ...t, fromSeason: floors.get(t.id) || 0 }));
   await Promise.all(titles.map(async (t) => {
     if (lib.has(t.id)) return;
     try {
       const meta = await getMeta(t.type, t.id);
       // Shows always play by episode; other addon types do when their meta lists episodes.
-      const episodes = t.type === 'movie' ? null : playableEpisodes(meta, { includeSpecials: !!channel.options?.includeSpecials });
+      let episodes = t.type === 'movie' ? null : playableEpisodes(meta, { includeSpecials: !!channel.options?.includeSpecials });
+      if (episodes && t.fromSeason) episodes = episodes.filter((e) => e.season >= t.fromSeason);
       const episodic = t.type === 'series' || !!episodes?.length;
       const runtime = episodeRuntime(meta, episodic) || defaultRuntime(t.type, episodic);
       const entry = { id: t.id, type: t.type, name: meta.name || t.name, poster: meta.poster, background: meta.background, description: meta.description, runtime };
