@@ -3,7 +3,8 @@ import { VERSION } from './config.js';
 import { store } from './db.js';
 import { send, baseUrl, clientIp, HttpError } from './http.js';
 import { itemLabel } from './scheduler.js';
-import { getRunner, peekRunner, tuneIn, mayWatch, skipToNext } from './playout.js';
+import { getRunner, getRendition, peekRunner, tuneIn, mayWatch, skipToNext } from './playout.js';
+import { HEIGHTS, bandwidth, parseHeight } from './rendition.js';
 import { findStreams } from './picker.js';
 import { preparedFor } from './prefetch.js';
 import { artUrl, artFile, ensureArt } from './art.js';
@@ -184,6 +185,14 @@ function addonRoutes(router, pre) {
 
 }
 
+/** A resolution from a URL ("720p") as a height; null when none was asked for. */
+function wantedHeight(res) {
+  if (res == null || res === '') return null;
+  const height = parseHeight(res);
+  if (!height) throw new HttpError(400, `Resolution must be one of ${HEIGHTS.map((h) => `${h}p`).join(', ')}`);
+  return height;
+}
+
 function liveRoutes(router) {
   // --- live HLS
   // index.m3u8 is the one "tune in" request: it is always a master playlist, so players refresh video.m3u8
@@ -201,69 +210,89 @@ function liveRoutes(router) {
     if (!mayWatch(ip, channel.id)) throw new HttpError(409, 'This device is now watching another channel');
     return { ip, id: channel.id };
   };
-  const liveRunner = async (id, ip) => {
+  // The timeline to play: the channel's runner, or its rendition at `height`.
+  const liveTimeline = async (id, ip, height) => {
     const channel = store.getChannel(id);
     if (!channel || !channel.enabled) throw new HttpError(404, 'No such channel');
     const runner = await getRunner(channel.id);
     runner.touch(ip);
-    const ok = await runner.waitReady();
+    let ok = await runner.waitReady();
+    const timeline = ok && height ? await getRendition(runner, height) : runner;
+    if (ok && height) {
+      timeline?.touch(ip);
+      ok = await timeline?.waitReady();
+    }
     if (!ok) throw new HttpError(503, runner.status.message || 'Channel is still tuning, try again');
-    return { channel, runner };
+    return timeline;
+  };
+  const peekTimeline = (id, height) => {
+    const runner = peekRunner(id);
+    return height ? runner?.renditions.get(height) : runner;
   };
 
-  router.get('/live/:id/index.m3u8', async (req, res, { id }) => {
+  const tune = async (req, res, { id, quality: pathRes }) => {
     const channel = liveChannel(id);
     const ip = clientIp(req);
+    const query = new URL(req.url, 'http://local').searchParams;
+    const height = wantedHeight(pathRes ?? query.get('res'));
+    // Players resolve these against this playlist's URL and drop its query.
+    const dir = height && pathRes == null ? `${height}p/` : '';
     // The "Skip" stream: cut the program it was offered for short first (only on a real GET; Stremio's server
     // sends a HEAD as well, and that must not skip anything). The player is opening the stream afresh, so the
     // channel's stream starts over too: otherwise it would first play the skipped program's last published video.
-    const skip = req.method === 'GET' && new URL(req.url, 'http://local').searchParams.get('skip');
+    const skip = req.method === 'GET' && query.get('skip');
     if (skip) await skipToNext(channel.id, skip, { restart: true });
     await getRunner(channel.id);
     tuneIn(ip, channel.id);
-    await liveRunner(channel.id, ip);
+    await liveTimeline(channel.id, ip, height);
     // With subtitles on, an English caption track (filled whenever the current program has a text subtitle).
     // CLOSED-CAPTIONS=NONE: without it ExoPlayer offers an "Unknown" CEA-608 track that is almost always empty.
     const subs = (channel.options?.subtitles || 'auto') !== 'off';
     send(res, 200, [
       '#EXTM3U',
       '#EXT-X-VERSION:3',
-      subs ? '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI="subs.m3u8"' : null,
-      `#EXT-X-STREAM-INF:BANDWIDTH=8000000,CLOSED-CAPTIONS=NONE${subs ? ',SUBTITLES="subs"' : ''}`,
-      'video.m3u8',
+      subs ? `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI="${dir}subs.m3u8"` : null,
+      `#EXT-X-STREAM-INF:BANDWIDTH=${height ? bandwidth(height) : 8000000},CLOSED-CAPTIONS=NONE${subs ? ',SUBTITLES="subs"' : ''}`,
+      `${dir}video.m3u8`,
       '',
     ].filter((l) => l !== null).join('\n'), M3U8);
-  });
-  router.get('/live/:id/video.m3u8', async (req, res, { id: ref }) => {
+  };
+  const video = async (req, res, { id: ref, quality: pathRes }) => {
     const { ip, id } = watching(req, ref);
-    const { runner } = await liveRunner(id, ip);
-    send(res, 200, runner.playlist('video'), M3U8);
-  });
-  router.get('/live/:id/subs.m3u8', async (req, res, { id: ref }) => {
+    send(res, 200, (await liveTimeline(id, ip, wantedHeight(pathRes))).playlist('video'), M3U8);
+  };
+  // Subtitles are the channel's own at every resolution: the timestamps are the same.
+  const subtitles = async (req, res, { id: ref }) => {
     const { ip, id } = watching(req, ref);
-    const { runner } = await liveRunner(id, ip);
-    send(res, 200, runner.playlist('subs'), M3U8);
-  });
-  router.get('/live/:id/sub/:name', async (req, res, { id: ref, name }) => {
+    send(res, 200, (await liveTimeline(id, ip, null)).playlist('subs'), M3U8);
+  };
+  const subtitleSegment = async (req, res, { id: ref, name }) => {
     const { ip, id } = watching(req, ref);
     const runner = peekRunner(id);
     if (!runner) throw new HttpError(404, 'Channel not running');
     runner.touch(ip);
     send(res, 200, await runner.subtitleSegment(name), { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'max-age=60' });
-  });
-
-  router.get('/live/:id/:segment', (req, res, { id: ref, segment }) => {
+  };
+  const videoSegment = (req, res, { id: ref, quality: pathRes, segment }) => {
     const { ip, id } = watching(req, ref);
-    const runner = peekRunner(id);
-    const file = runner?.segmentPath(segment);
+    const timeline = peekTimeline(id, wantedHeight(pathRes));
+    const file = timeline?.segmentPath(segment);
     if (!file) throw new HttpError(404, 'Segment gone');
-    runner.touch(ip);
+    timeline.touch(ip);
     let stat;
     try { stat = fs.statSync(file); } catch { throw new HttpError(404, 'Segment gone'); }
     res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': stat.size, 'access-control-allow-origin': '*', 'cache-control': 'max-age=60' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(file).pipe(res);
-  });
+  };
+  // The channel itself first: /live/3/sub/x.vtt would also match the second set, as resolution "sub".
+  for (const pre of ['/live/:id', '/live/:id/:quality']) {
+    router.get(`${pre}/index.m3u8`, tune);
+    router.get(`${pre}/video.m3u8`, video);
+    router.get(`${pre}/subs.m3u8`, subtitles);
+    router.get(`${pre}/sub/:name`, subtitleSegment);
+    router.get(`${pre}/:segment`, videoSegment);
+  }
 
   // "Start over": redirect straight to the best debrid link for that guide item.
   router.get('/direct/:id/:epgId', async (req, res, { id, epgId }) => {
@@ -282,17 +311,20 @@ function liveRoutes(router) {
 
 function iptvRoutes(router, pre) {
   // --- IPTV-style outputs for other players (VLC, Kodi, TiviMate, Jellyfin...). A profile's own URL (or
-  // ?pin=<PIN>) adds the restricted channels it may watch.
+  // ?pin=<PIN>) adds the restricted channels it may watch. ?res=720p makes every channel in the playlist 720p.
   router.get(`${pre}/playlist.m3u`, (req, res, params) => {
     const ctx = viewer(req, params);
     const base = baseUrl(req);
-    const q = new URL(req.url, 'http://local').searchParams.get('pin');
+    const query = new URL(req.url, 'http://local').searchParams;
+    const q = query.get('pin');
+    const height = wantedHeight(query.get('res'));
+    const label = height ? `${height}p` : '';
     const epgUrl = `${base}${params.pkey ? `/p/${params.pkey}` : ''}/epg.xml${ctx.pin ? `?pin=${encodeURIComponent(q)}` : ''}`;
     const lines = [`#EXTM3U x-tvg-url="${epgUrl}"`];
     for (const c of visibleChannels(ctx)) {
       const logo = c.logo || artUrl(base, c);
-      lines.push(`#EXTINF:-1 tvg-id="basiccable.${c.id}" tvg-chno="${c.number}" tvg-name="${c.name}" tvg-logo="${logo}" group-title="Basic Cable",${c.name}`);
-      lines.push(`${base}/live/${channelRef(c)}/index.m3u8`);
+      lines.push(`#EXTINF:-1 tvg-id="basiccable.${c.id}" tvg-chno="${c.number}" tvg-name="${c.name}" tvg-logo="${logo}" group-title="Basic Cable${label && ` ${label}`}",${c.name}`);
+      lines.push(`${base}/live/${channelRef(c)}/${label && `${label}/`}index.m3u8`);
     }
     send(res, 200, lines.join('\n') + '\n', { 'content-type': 'audio/x-mpegurl; charset=utf-8' });
   });

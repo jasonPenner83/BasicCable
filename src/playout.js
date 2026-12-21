@@ -11,6 +11,8 @@ import { UP_NEXT_SECONDS, upNextFont, upNextText, upNextFilter } from './upnext.
 import { perBreak, clipsFor, pickBreak, readyFile } from './commercials.js';
 import { utilityOf, renderUtilityFrame } from './utilities.js';
 import { pickTrack, trackPath, trackLabel } from './music.js';
+import { Timeline, readSegments } from './timeline.js';
+import { Rendition } from './rendition.js';
 
 // Read-ahead: ffmpeg reads up to READ_AHEAD_SECONDS ahead of real time, but each segment only appears in the
 // live playlist when its moment in the schedule arrives. Viewers stay on real time and in step with the guide,
@@ -22,12 +24,6 @@ import { pickTrack, trackPath, trackLabel } from './music.js';
 // times before they had built up a cushion; ~30s is where they stopped. The playlist lists ~60s, so a player
 // that stalls carries on where it was instead of being pushed out of the window.
 const SEGMENT_SECONDS = 6;
-// The window is counted in seconds as well as segments: re-encoded video comes in 2s segments, and 10 of those
-// (20s) let a player a few seconds behind fall out of the playlist and reopen the channel.
-const WINDOW = 10; // the live playlist lists at least this many segments...
-const WINDOW_SECONDS = 60; // ...and at least this much video
-const KEEP_BEHIND_SECONDS = 30; // segment files kept behind the window, for a player running a little late
-const PREROLL_SECONDS = 30; // how far ahead of the live position segments are published
 const EARLY_FAIL_SECONDS = 15; // ffmpeg dying before producing this much video means the file is the problem
 // A copied (not re-encoded) video can only be cut at its keyframes. Most files have one every 10s or less; some
 // rips go 30s+ without one, and segments that long make players stall. Past this, the video gets re-encoded.
@@ -71,7 +67,8 @@ export function ffmpegCaps() {
       // stall the channel; 7.x (what the Docker image ships) paces correctly.
       const subtitles = !m || major < 8;
       execFile(config.ffmpeg, ['-hide_banner', '-filters'], (_e, out) => {
-        resolve({ ok: true, version: m ? `${m[1]}.${m[2]}` : 'unknown', burst, subtitles, drawtext: /\bdrawtext\b/.test(out || '') });
+        resolve({ ok: true, version: m ? `${m[1]}.${m[2]}` : 'unknown', burst, subtitles, drawtext: /\bdrawtext\b/.test(out || ''),
+          tonemap: /\bzscale\b/.test(out || '') && /\btonemap\b/.test(out || '') });
       });
     });
   });
@@ -103,8 +100,9 @@ function pickAudio(audio, lang) {
 // ---------------------------------------------------------------------------
 // Channel runner: one ffmpeg chain per channel, shared by every viewer
 
-export class ChannelRunner {
+export class ChannelRunner extends Timeline {
   constructor(channelId) {
+    super();
     this.channelId = Number(channelId);
     this.dir = path.join(config.hlsDir, `ch${this.channelId}-${Date.now().toString(36)}`);
     fs.mkdirSync(this.dir, { recursive: true });
@@ -123,6 +121,7 @@ export class ChannelRunner {
     this.resume = null; // { itemId, at } after a mid-program drop: carry on from there
     this.lastAccess = Date.now();
     this.viewers = new Map(); // viewer ip -> last request time
+    this.renditions = new Map(); // height -> Rendition being watched
     this.stopped = false;
     this.proc = null;
     this.status = { state: 'starting', item: null, stream: null, since: Date.now(), message: '' };
@@ -130,18 +129,9 @@ export class ChannelRunner {
     this.loop = this.run().catch((e) => log.error(`runner ${this.channelId} crashed:`, e));
   }
 
-  touch(ip) {
-    this.lastAccess = Date.now();
-    if (ip) this.viewers.set(ip, this.lastAccess);
-  }
-
-  activeViewers() {
-    const cutoff = Date.now() - config.idleSeconds * 1000;
-    return [...this.viewers].filter(([, t]) => t > cutoff).map(([ip]) => ip);
-  }
-
   stop() {
     this.stopped = true;
+    for (const r of this.renditions.values()) r.stop();
     if (this.proc) this.proc.kill('SIGKILL');
     this.resolveWaiters();
     setTimeout(() => fs.rm(this.dir, { recursive: true, force: true }, () => {}), 2000);
@@ -167,14 +157,6 @@ export class ChannelRunner {
     return this.timeBase == null ? 0 : (this.timeBase + this.contentTotal * 1000 - Date.now()) / 1000;
   }
 
-  /** Segments whose time has come (plus the tune-in preroll) are published; the rest wait in the buffer. */
-  visibleCount() {
-    if (this.timeBase == null) return 0;
-    const due = (Date.now() - this.timeBase) / 1000 + PREROLL_SECONDS;
-    while (this.visible < this.segments.length && this.segments[this.visible].contentStart <= due) this.visible++;
-    return this.visible;
-  }
-
   /** How far ahead to read for a file: READ_AHEAD_SECONDS, less for high bitrates or a small HLS_DIR. */
   leadTarget(info) {
     if (config.readAheadSeconds <= 0) return 0; // read-ahead turned off
@@ -187,13 +169,6 @@ export class ChannelRunner {
     return Math.max(10, Math.min(config.readAheadSeconds, (bytes * 8) / bitrate));
   }
 
-  deleteSegmentFiles(seg) {
-    if (seg.deleted) return;
-    seg.deleted = true;
-    fs.rm(path.join(this.dir, seg.name), { force: true }, () => {});
-    if (this.programs.get(seg.program)?.vtt) fs.rm(path.join(this.dir, `p${seg.program}_${seg.index}.vtt`), { force: true }, () => {});
-  }
-
   /** Throw away buffered video nobody has been shown yet (the program it belongs to was skipped). */
   dropUnpublished() {
     const keep = this.visibleCount();
@@ -201,6 +176,7 @@ export class ChannelRunner {
     this.segments.length = keep;
     const last = this.segments[keep - 1];
     this.contentTotal = last ? last.contentStart + last.duration : 0;
+    for (const r of this.renditions.values()) r.dropUnpublished();
   }
 
   async run() {
@@ -381,7 +357,7 @@ export class ChannelRunner {
       let produced;
       try {
         produced = await this.runFfmpeg(this.mainArgs(cand, info, channel, startAt, runLimit, subs, { transcode, burst, overlay }),
-          { vtt: subs?.delivery === 'vtt', maxSegment: copying ? LONG_SEGMENT_SECONDS : 0,
+          { vtt: subs?.delivery === 'vtt', maxSegment: copying ? LONG_SEGMENT_SECONDS : 0, ...this.describeOutput(info, channel, copying || (hdr && !transcode && !overlay && subs?.delivery !== 'burn')),
             mode: `${copying ? 'copying' : 're-encoding'} the video${subs?.delivery === 'vtt' ? `, subtitles ${ownSubs ? 'on their own connection' : 'in the same read'}` : ''}` });
       } finally {
         clearInterval(saver);
@@ -445,6 +421,16 @@ export class ChannelRunner {
     if (await skipUnplayable(item, channel, { at: this.clock() })) return 'skipped';
     this.setStatus({ state: 'error', message: 'Every candidate stream failed to play' });
     return 'failed';
+  }
+
+  /** What a program's segments contain, for the renditions made from them. */
+  describeOutput(info, channel, copied) {
+    const audioIdx = pickAudio(info.audio, channel.options?.audioLanguage);
+    return {
+      // Re-encoded HDR keeps its colour tags, so renditions need those either way.
+      source: { video: info.video, bitrate: copied ? info.bitrate : null },
+      audioCodec: channel.options?.audio === 'copy' && audioIdx != null ? info.audio[audioIdx].codec_name : 'aac',
+    };
   }
 
   /** Write the channel's position and stream to the database (see restoreState). */
@@ -687,12 +673,12 @@ export class ChannelRunner {
   }
 
   /** Runs one ffmpeg program into its own HLS playlist and folds its segments into the channel playlist. */
-  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '' } = {}) {
+  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '', source = null, audioCodec = 'aac' } = {}) {
     const n = ++this.program;
     const spawnedAt = Date.now();
     // The trailing "_" matters: ffmpeg names WebVTT segments "<playlist name><index>.vtt", i.e. p3_0.vtt.
     const playlist = path.join(this.dir, `p${n}_.m3u8`);
-    this.programs.set(n, { vtt });
+    this.programs.set(n, { vtt, source, audioCodec });
     // With maxSegment, ffmpeg also reports its progress, so a segment that stays open too long can be told
     // apart from a hung source (ffmpeg keeps the open segment in memory, so its file doesn't grow).
     const args = [...(maxSegment ? ['-progress', 'pipe:2', '-stats_period', '1'] : []), ...inputArgs, '-output_ts_offset', this.contentTotal.toFixed(3),
@@ -725,16 +711,9 @@ export class ChannelRunner {
       });
       const ingest = () => {
         if (this.cancelled.has(n) || longSegment) return;
-        let text;
-        try { text = fs.readFileSync(playlist, 'utf8'); } catch { return; }
-        const lines = text.split(/\r?\n/);
-        const found = [];
-        for (let i = 0; i < lines.length; i++) {
-          const m = lines[i].match(/^#EXTINF:([\d.]+)/);
-          if (m && lines[i + 1] && !lines[i + 1].startsWith('#')) found.push({ duration: Number(m[1]), name: lines[i + 1].trim() });
-        }
+        const found = readSegments(playlist);
         for (const seg of found.slice(seen)) {
-          const index = Number(seg.name.match(/_(\d+)\.ts$/)?.[1] ?? 0);
+          const { index } = seg;
           if (maxSegment && seg.duration > maxSegment) {
             // Never published (and never stretches the playlist's target duration): the caller re-encodes from
             // here, and this segment and anything after it is deleted once ffmpeg has stopped.
@@ -750,7 +729,7 @@ export class ChannelRunner {
             this.timeBase = Date.now() - this.contentTotal * 1000;
             log.info(`channel ${this.channelId}: first video ${((Date.now() - spawnedAt) / 1000).toFixed(1)}s after starting ffmpeg`);
           }
-          this.segments.push({ ...seg, program: n, index, seq: this.nextSeq++, disc: firstOfProgram && this.segments.length > 0, contentStart: this.contentTotal });
+          this.segments.push({ ...seg, program: n, seq: this.nextSeq++, disc: firstOfProgram && this.segments.length > 0, contentStart: this.contentTotal });
           this.contentTotal += seg.duration;
           seconds += seg.duration;
           this.maxTarget = Math.max(this.maxTarget, Math.ceil(seg.duration));
@@ -786,6 +765,7 @@ export class ChannelRunner {
         clearInterval(poll);
         ingest();
         if (this.proc === proc) this.proc = null;
+        this.programs.get(n).ended = true; // renditions can finish it off
         if (longSegment) {
           for (const f of fs.readdirSync(this.dir)) {
             const m = f.match(new RegExp(`^p${n}_(\\d+)\\.(?:ts|vtt)$`));
@@ -821,65 +801,6 @@ export class ChannelRunner {
     log.warn(`channel ${this.channelId}: ${Math.round(-lead)}s behind real time, ${speed}${mode ? ` (${mode})` : ''}`);
   }
 
-  /** Index of the first segment the live playlist lists, out of the first `published`: WINDOW and WINDOW_SECONDS. */
-  windowStart(published) {
-    let i = published;
-    for (let secs = 0; i > 0 && (published - i < WINDOW || secs < WINDOW_SECONDS);) secs += this.segments[--i].duration;
-    return i;
-  }
-
-  /** Delete segments well behind the published window (the unpublished buffer is kept). */
-  pruneFiles() {
-    let cut = this.windowStart(this.visibleCount());
-    for (let behind = 0, secs = 0; cut > 0 && (behind < 3 || secs < KEEP_BEHIND_SECONDS); behind++) secs += this.segments[--cut].duration;
-    if (cut <= 0) return;
-    for (const seg of this.segments.slice(0, cut)) this.deleteSegmentFiles(seg);
-    // Drop bookkeeping for long-gone segments, but remember discontinuities for the sequence counter.
-    if (cut > 400) {
-      const drop = this.segments.splice(0, cut - 100);
-      this.visible -= drop.length;
-      this.droppedDisc = (this.droppedDisc || 0) + drop.filter((s) => s.disc).length;
-    }
-  }
-
-  resolveWaiters() {
-    const w = this.waiters;
-    this.waiters = [];
-    w.forEach((fn) => fn());
-  }
-
-  /**
-   * Wait until a player can start: the first segment. The tune-in burst writes the next ones within seconds,
-   * well before a player asks for the playlist again; waiting for two cost a copied stream a whole segment
-   * (5 to 10 seconds) on every tune-in.
-   */
-  async waitReady(minSegments = 1, timeoutMs = 45000) {
-    const until = Date.now() + timeoutMs;
-    while (this.visibleCount() < minSegments && !this.stopped && Date.now() < until) {
-      await Promise.race([new Promise((r) => this.waiters.push(r)), sleep(1000)]);
-    }
-    return this.visibleCount() > 0;
-  }
-
-  /**
-   * Live media playlist. The subtitle playlist mirrors the video one segment for segment (same sequence
-   * numbers, durations and discontinuities); programs without a text track just get empty cues.
-   */
-  playlist(kind = 'video') {
-    const published = this.segments.slice(0, this.visibleCount());
-    const start = this.windowStart(published.length);
-    const win = published.slice(start);
-    const discBefore = (this.droppedDisc || 0) + published.slice(0, start).filter((s) => s.disc).length;
-    const target = this.maxTarget; // never shrinks: players expect it to stay put
-    const out = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${target}`,
-      `#EXT-X-MEDIA-SEQUENCE:${win[0]?.seq ?? 0}`, `#EXT-X-DISCONTINUITY-SEQUENCE:${discBefore}`];
-    for (const s of win) {
-      if (s.disc) out.push('#EXT-X-DISCONTINUITY');
-      out.push(`#EXTINF:${s.duration.toFixed(3)},`, kind === 'subs' ? `sub/p${s.program}_${s.index}.vtt` : s.name);
-    }
-    return out.join('\n') + '\n';
-  }
-
   /** WebVTT for one segment, with the timestamp map players need to line cues up with the video. */
   async subtitleSegment(name) {
     const m = name.match(/^p(\d+)_(\d+)\.vtt$/);
@@ -893,11 +814,6 @@ export class ChannelRunner {
     }
     const body = text.replace(/^\uFEFF?WEBVTT[^\n]*\n(X-TIMESTAMP-MAP[^\n]*\n)?/, '');
     return `WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:${VTT_MPEGTS_ZERO},LOCAL:00:00:00.000\n${body}`;
-  }
-
-  segmentPath(name) {
-    if (!/^p\d+_\d+\.ts$/.test(name)) return null;
-    return path.join(this.dir, name);
   }
 }
 
@@ -923,6 +839,17 @@ export async function getRunner(channelId) {
     log.info(`channel ${id}: tuning in`);
   }
   r.touch();
+  return r;
+}
+
+/** The channel at a lower resolution (one of HEIGHTS), started if nobody is watching it yet. */
+export async function getRendition(runner, height) {
+  const caps = await ffmpegCaps();
+  let r = runner.renditions.get(height);
+  if (!r && !runner.stopped) {
+    r = new Rendition(runner, height, caps);
+    runner.renditions.set(height, r);
+  }
   return r;
 }
 
@@ -994,7 +921,8 @@ export function stopRunner(channelId) {
 }
 
 export function runnerStatus() {
-  return [...runners.values()].map((r) => ({ channelId: r.channelId, ...r.status, viewers: r.activeViewers(), buffered: Math.max(0, Math.round(r.leadSeconds())), idleFor: Date.now() - r.lastAccess }));
+  return [...runners.values()].map((r) => ({ channelId: r.channelId, ...r.status, viewers: r.activeViewers(), buffered: Math.max(0, Math.round(r.leadSeconds())), idleFor: Date.now() - r.lastAccess,
+    transcodes: [...r.renditions.keys()].map((h) => `${h}p`) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,6 +973,12 @@ export function startReaper() {
         r.stop();
         runners.delete(id);
         forgetState(id);
+        continue;
+      }
+      for (const v of r.renditions.values()) {
+        if (Date.now() - v.lastAccess <= config.idleSeconds * 1000) continue;
+        log.info(`channel ${id} ${v.height}p: no viewers, stopping`);
+        v.stop();
       }
     }
   }, 10000);

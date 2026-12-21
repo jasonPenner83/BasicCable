@@ -34,6 +34,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **MCP server**: Claude, or any MCP client, can create and edit channels from requests like "make a Saturday-morning cartoons channel". See [MCP server](#mcp-server).
 - **Web guide**: a clock, a now-playing view with progress bars and an EPG grid. Click a program to see which stream it would use.
 - **IPTV output**: an M3U playlist and an XMLTV guide for VLC, Kodi, TiviMate, Jellyfin, Plex and similar apps.
+- **Lower-bandwidth playlists**: add `?res=720p` (or 1080p, 480p, 360p) to the playlist URL to get every channel transcoded to that size. See [Lower-bandwidth playlists](#lower-bandwidth-playlists).
 
 ## How it works
 
@@ -108,6 +109,7 @@ The desktop, Android and Android TV apps accept plain `http://` LAN addresses. *
 | `GUIDE_HOURS` | `48` | How far ahead the guide is planned. |
 | `IDLE_SECONDS` | `60` | How long a channel keeps running after its last viewer leaves. |
 | `TRUST_PROXY` | *(off)* | Set to `1` behind your own reverse proxy to read viewer IPs from `X-Forwarded-For`, and the public address from `X-Forwarded-Host` and `X-Forwarded-Proto`. Otherwise every viewer appears to be the proxy. Leave it off when nothing sits in front of Basic Cable. |
+| `TRANSCODE_PRESET` | `veryfast` | x264 preset for [lower-bandwidth playlists](#lower-bandwidth-playlists). `superfast` and `ultrafast` use less CPU and look worse. |
 | `SUBTITLE_BURN_PRESET` | `veryfast` | x264 preset for re-encoding (burned-in subtitles, the "Up next" box). Faster presets use less CPU and look worse. |
 
 ## Security
@@ -379,6 +381,26 @@ The cap only covers live channel streams. **Start over** links go straight to yo
 
 Behind a reverse proxy, set `TRUST_PROXY=1`. Otherwise every viewer shares the proxy's IP and counts as one device.
 
+## Lower-bandwidth playlists
+
+Add `?res=` to the playlist URL to get the same channels and guide at a smaller size:
+
+| Playlist | Picture, at most | Video bitrate, at most |
+|---|---|---|
+| `/playlist.m3u` | the file as it is | the file as it is |
+| `/playlist.m3u?res=1080p` | 1920×1080 | 5 Mbit/s |
+| `/playlist.m3u?res=720p` | 1280×720 | 2.8 Mbit/s |
+| `/playlist.m3u?res=480p` | 854×480 | 1.2 Mbit/s |
+| `/playlist.m3u?res=360p` | 640×360 | 0.7 Mbit/s |
+
+The **Connect** page lists them to copy. `?res=` combines with `?pin=` and with a Nuvio profile's own playlist URL. The guide URL is the same for all of them.
+
+- This saves bandwidth between Basic Cable and the player. Basic Cable still downloads the original file from your debrid service. To make that download smaller, lower the channel's target resolution.
+- Every resolution of a channel is made from the one stream the channel already reads, so watching a channel in two resolutions doesn't open a second debrid connection, and both show the same moment.
+- Transcoding uses the CPU, once per channel and resolution being watched, and stops a minute after the last viewer leaves. With two cores of a server CPU, 1080p x265 test files transcoded to 720p at about 2× real time and to 1080p at about 1.3×, so expect one or two streams. 4K HDR files were too slow for two cores. If transcoding falls behind, the log says so; use a lower resolution or a faster `TRANSCODE_PRESET`.
+- A file that is already within the limits is passed on untouched. Nothing is scaled up.
+- Transcoded video is H.264, which nearly every device plays. HDR is converted to SDR.
+
 ## MCP server
 
 Basic Cable has an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP). An assistant such as Claude Code can manage it from requests like these:
@@ -424,8 +446,10 @@ Every change reports what each title matched, along with the closest alternative
 |---|---|
 | `/manifest.json` | Stremio addon |
 | `/playlist.m3u` | M3U playlist for IPTV players |
+| `/playlist.m3u?res=720p` | The same channels, transcoded to 1080p, 720p, 480p or 360p |
 | `/epg.xml` | XMLTV guide |
 | `/live/<channel>/index.m3u8` | A channel's live stream |
+| `/live/<channel>/720p/index.m3u8` | The same, transcoded (`?res=720p` works here too) |
 
 The Stremio stream list also has a **Start over** entry, which redirects to the debrid link for the current program, from the beginning. Use it if a player has trouble with the live HLS stream.
 
@@ -433,7 +457,7 @@ A **Skip** entry follows it. It cuts the current program short and starts the ne
 
 ## Known limitations
 
-- Video is copied as-is to keep CPU use near zero, except where noted above (burned-in subtitles, sparse keyframes, the "Up next" box). The device you watch on has to decode whatever the release uses, such as HEVC or 10-bit. To avoid a codec, add it to the channel's skip words, for example `HEVC, x265`.
+- Video is copied as-is to keep CPU use near zero, except where noted above (burned-in subtitles, sparse keyframes, the "Up next" box, lower-bandwidth playlists). The device you watch on has to decode whatever the release uses, such as HEVC or 10-bit. To avoid a codec, add it to the channel's skip words, for example `HEVC, x265`.
 - Joining mid-program starts at the nearest keyframe before the scheduled position, usually within a couple of seconds.
 - Uncached torrents are ignored, since live TV can't wait for a download. Configuring several addons gives the best cache coverage.
 
