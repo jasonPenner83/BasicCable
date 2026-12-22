@@ -11,6 +11,7 @@ import * as ads from './commercials.js';
 import fs from 'node:fs';
 import { runnerStatus, stopRunner, ffmpegCaps } from './playout.js';
 import { HEIGHTS } from './rendition.js';
+import { stats } from './stats.js';
 import { UTILITY_KINDS, listUtilities, utilityChannel, utilityConfig, warmUtility } from './utilities.js';
 import { STATES, ensureTeamIndex, indexStatus, teamsInState, teamKey, defaultOn, leagueOf } from './sports.js';
 import { allSets, ensureSet, scanOwn, listTracks, knownSet } from './music.js';
@@ -784,6 +785,8 @@ export function registerApi(router) {
   }, A);
 
   router.get('/api/status', (req, res) => send(res, 200, { runners: runnerStatus() }), A);
+
+  router.get('/api/stats', (req, res) => send(res, 200, stats()), A);
 
   // --- utility channels and their music
   router.get('/api/utilities', (req, res) => send(res, 200, { utilities: listUtilities(), music: allSets() }), A);

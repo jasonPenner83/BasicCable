@@ -67,6 +67,22 @@ test('?res= on the playlist gives every channel that resolution; without it noth
   assert.equal(router.match('GET', '/live/1/480p/p1_00000.ts').params.quality, '480p');
 });
 
+test('stats: bitrates come from the newest segments, CPU time from /proc', async () => {
+  const { bitrateOf, parseTicks, sample, stats, countSent } = await import('../src/stats.js');
+  const seg = (duration, size) => ({ duration, size });
+  assert.equal(bitrateOf([]), null);
+  assert.equal(bitrateOf([seg(10, 9e9), seg(30, 3.75e6), seg(30, 3.75e6)], 60), 1e6, 'only the last minute counts');
+  assert.equal(bitrateOf([seg(10, 0), seg(10, 1.25e6)]), 1e6, 'segments of unknown size are left out');
+  assert.equal(parseTicks('42 (my (odd) name) S 1 42 42 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0'), 300);
+  sample(1000);
+  countSent(1.25e6);
+  sample(11000);
+  const s = stats();
+  assert.equal(s.sent.rate, 1e6);
+  assert.equal(s.history.length, 1);
+  assert.deepEqual(s.channels, []);
+});
+
 test('a rendition follows the channel through programs and skips, on the same timestamps', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-rend-'));
   // A runner without its playout loop, as in playout.test.js.
@@ -96,6 +112,8 @@ test('a rendition follows the channel through programs and skips, on the same ti
     const size = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:nk=1', path.join(v.dir, v.segments[0].name)], { encoding: 'utf8' });
     assert.match(size, /^480,360/);
     assert.equal(v.segments.filter((s) => s.disc).length, 1);
+    assert.ok(v.segments.every((s) => s.size > 0));
+    assert.ok(v.speed() > 0, `speed ${v.speed()}`);
 
     // Skip: the unpublished rest goes, and the next program follows what viewers already have.
     r.dropUnpublished();

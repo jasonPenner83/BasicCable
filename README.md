@@ -401,6 +401,10 @@ The **Connect** page lists them to copy. `?res=` combines with `?pin=` and with 
 - A file that is already within the limits is passed on untouched. Nothing is scaled up.
 - Transcoded video is H.264, which nearly every device plays. HDR is converted to SDR.
 
+## Stats
+
+The **Stats** page shows what the server is doing, updated every 5 seconds: CPU, memory, how much is being sent to players, and a table of every running channel and [transcode](#lower-bandwidth-playlists) with its bitrate, speed, CPU use, buffer and the devices watching. The CPU and sending charts cover the last 15 minutes and start over when the server restarts. CPU per stream is only available on Linux. The same numbers are at `/api/stats`, behind the admin password.
+
 ## MCP server
 
 Basic Cable has an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP). An assistant such as Claude Code can manage it from requests like these:

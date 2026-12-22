@@ -5,6 +5,7 @@ import { send, baseUrl, clientIp, HttpError } from './http.js';
 import { itemLabel } from './scheduler.js';
 import { getRunner, getRendition, peekRunner, tuneIn, mayWatch, skipToNext } from './playout.js';
 import { HEIGHTS, bandwidth, parseHeight } from './rendition.js';
+import { countSent } from './stats.js';
 import { findStreams } from './picker.js';
 import { preparedFor } from './prefetch.js';
 import { artUrl, artFile, ensureArt } from './art.js';
@@ -283,7 +284,7 @@ function liveRoutes(router) {
     try { stat = fs.statSync(file); } catch { throw new HttpError(404, 'Segment gone'); }
     res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': stat.size, 'access-control-allow-origin': '*', 'cache-control': 'max-age=60' });
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(file).pipe(res);
+    fs.createReadStream(file).on('data', (d) => countSent(d.length)).pipe(res);
   };
   // The channel itself first: /live/3/sub/x.vtt would also match the second set, as resolution "sub".
   for (const pre of ['/live/:id', '/live/:id/:quality']) {

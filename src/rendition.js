@@ -85,6 +85,8 @@ export class Rendition extends Timeline {
     this.lastAccess = Date.now();
     this.stopped = false;
     this.proc = null;
+    this.mode = 'starting';
+    this.work = null; // the current program: { since, idle (ms spent waiting for the channel), content }
     this.fed = -1; // sequence number of the last channel segment used
     this.loop = this.run().catch((e) => {
       log.error(`channel ${runner.channelId} ${height}p crashed:`, e);
@@ -107,6 +109,14 @@ export class Rendition extends Timeline {
     this.runner.renditions.delete(this.height);
     // (When the channel stops, its folder goes with everything in it.)
     if (!this.runner.stopped) setTimeout(() => fs.rm(this.dir, { recursive: true, force: true }, () => {}), 2000).unref();
+  }
+
+  /** How fast the current program is being encoded, in times real time, not counting waits for more video. */
+  speed() {
+    if (this.mode !== 'transcoding' || !this.work) return null;
+    const { since, idle, content, waitingFrom, last } = this.work;
+    const ms = (waitingFrom || last || since) - since - idle;
+    return ms > 1000 && content ? Math.round((content * 100000) / ms) / 100 : null;
   }
 
   /** The channel threw away its unpublished video (a skip): do the same, and start on what replaces it. */
@@ -167,6 +177,8 @@ export class Rendition extends Timeline {
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];
     log.debug('ffmpeg', args.join(' '));
     log.info(`channel ${id} ${this.height}p: ${out[1] === 'copy' ? 'passing the video on as it is (already small enough)' : 'transcoding'}`);
+    this.mode = out[1] === 'copy' ? 'copying' : 'transcoding';
+    const work = this.work = { since: Date.now(), idle: 0, content: 0, waitingFrom: 0, last: 0 };
     const proc = spawn(config.ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'] });
     this.proc = proc;
     let stderr = '';
@@ -186,8 +198,10 @@ export class Rendition extends Timeline {
       if (this.dropped) return;
       const found = readSegments(playlist);
       for (const seg of found.slice(seen)) {
-        this.segments.push({ ...seg, program: n, seq: this.nextSeq++, disc: seen === 0 && this.segments.length > 0, contentStart: content });
+        this.segments.push({ ...seg, size: this.sizeOf(seg.name), program: n, seq: this.nextSeq++, disc: seen === 0 && this.segments.length > 0, contentStart: content });
         content += seg.duration;
+        work.content += seg.duration;
+        if (!work.waitingFrom) work.last = Date.now();
         this.maxTarget = Math.max(this.maxTarget, Math.ceil(seg.duration));
         seen++;
       }
@@ -212,11 +226,16 @@ export class Rendition extends Timeline {
       if (this.dropped) break;
       this.fed = seg.seq;
       seg = null;
+      work.waitingFrom = Date.now();
       while (!closed && !this.stopped) {
         const next = this.nextSource();
         if (next) { if (next.program === first.program) seg = next; break; }
         if (this.runner.programs.get(first.program)?.ended) break;
         await sleep(POLL_MS);
+      }
+      if (seg) {
+        work.idle += Date.now() - work.waitingFrom;
+        work.waitingFrom = 0;
       }
     }
     proc.stdin.end();

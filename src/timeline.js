@@ -32,6 +32,11 @@ export function readSegments(playlist) {
  * (Rendition). Both keep `segments` ({name, duration, disc, seq, program, index, contentStart}) and `timeBase`.
  */
 export class Timeline {
+  /** A finished segment's size in bytes (0 when it's gone), for the bitrates on the Stats page. */
+  sizeOf(name) {
+    try { return fs.statSync(path.join(this.dir, name)).size; } catch { return 0; }
+  }
+
   touch(ip) {
     this.lastAccess = Date.now();
     if (ip) this.viewers.set(ip, this.lastAccess);

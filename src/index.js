@@ -14,6 +14,7 @@ import { prerenderArt } from './art.js';
 import { startHistory } from './history.js';
 import { startCommercials } from './commercials.js';
 import { store } from './db.js';
+import { startStats } from './stats.js';
 import { startMusic } from './music.js';
 import { startNuvioSync } from './nuvio.js';
 
@@ -113,6 +114,7 @@ server.listen(config.port, config.host, async () => {
   if (!caps.ok) log.error(`ffmpeg not found (${caps.error}); live playback will not work`);
   else log.info(`ffmpeg ${caps.version}${caps.burst ? '' : ' (no initial burst support, tuning in will be slower)'}`);
   startReaper();
+  startStats();
   startHistory();
   startCommercials();
   startMusic(store.listChannels().map((c) => c.options?.utility?.music).filter(Boolean));

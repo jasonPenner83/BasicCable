@@ -679,6 +679,7 @@ export class ChannelRunner extends Timeline {
     // The trailing "_" matters: ffmpeg names WebVTT segments "<playlist name><index>.vtt", i.e. p3_0.vtt.
     const playlist = path.join(this.dir, `p${n}_.m3u8`);
     this.programs.set(n, { vtt, source, audioCodec });
+    this.reencoding = inputArgs.includes('libx264');
     // With maxSegment, ffmpeg also reports its progress, so a segment that stays open too long can be told
     // apart from a hung source (ffmpeg keeps the open segment in memory, so its file doesn't grow).
     const args = [...(maxSegment ? ['-progress', 'pipe:2', '-stats_period', '1'] : []), ...inputArgs, '-output_ts_offset', this.contentTotal.toFixed(3),
@@ -729,7 +730,7 @@ export class ChannelRunner extends Timeline {
             this.timeBase = Date.now() - this.contentTotal * 1000;
             log.info(`channel ${this.channelId}: first video ${((Date.now() - spawnedAt) / 1000).toFixed(1)}s after starting ffmpeg`);
           }
-          this.segments.push({ ...seg, program: n, seq: this.nextSeq++, disc: firstOfProgram && this.segments.length > 0, contentStart: this.contentTotal });
+          this.segments.push({ ...seg, size: this.sizeOf(seg.name), program: n, seq: this.nextSeq++, disc: firstOfProgram && this.segments.length > 0, contentStart: this.contentTotal });
           this.contentTotal += seg.duration;
           seconds += seg.duration;
           this.maxTarget = Math.max(this.maxTarget, Math.ceil(seg.duration));
@@ -919,6 +920,9 @@ export function stopRunner(channelId) {
   const r = runners.get(Number(channelId));
   if (r) { r.stop(); runners.delete(Number(channelId)); }
 }
+
+/** Every channel that is running, for the Stats page. */
+export function activeRunners() { return [...runners.values()].filter((r) => !r.stopped); }
 
 export function runnerStatus() {
   return [...runners.values()].map((r) => ({ channelId: r.channelId, ...r.status, viewers: r.activeViewers(), buffered: Math.max(0, Math.round(r.leadSeconds())), idleFor: Date.now() - r.lastAccess,
