@@ -1211,6 +1211,93 @@ function backupPanel() {
       h('button', { class: 'btn primary', onclick: (e) => restore(e.currentTarget) }, 'Import')));
 }
 
+// ---------------------------------------------------------------- stats
+
+const mbps = (bits) => (bits == null ? '–' : `${(bits / 1e6).toFixed(bits < 1e7 ? 1 : 0)} Mbit/s`);
+const gb = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+
+/** One measure over time: a line, a crosshair, and the value under the pointer. `top` fixes the scale. */
+function timeChart(title, points, fmt, top) {
+  const W = 600, H = 120, SPAN = 15 * MIN;
+  const end = points.at(-1)?.t ?? Date.now();
+  const max = top || Math.max(1e6, ...points.map((p) => p.v)) * 1.15;
+  const x = (t) => W - ((end - t) / SPAN) * W;
+  const y = (v) => H - (Math.min(v, max) / max) * H;
+  const svg = (tag, attrs) => {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': `${title}, last 15 minutes` });
+  for (const g of [0, 0.5, 1]) plot.append(svg('line', { x1: 0, x2: W, y1: H * g, y2: H * g, class: 'grid' }));
+  plot.append(svg('polyline', { points: points.map((p) => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' '), class: 'line' }));
+  const cross = h('i', { class: 'cross', hidden: true });
+  const readout = h('span', { class: 'muted' }, 'last 15 minutes');
+  const box = h('div', { class: 'plot',
+    onpointermove: (e) => {
+      if (!points.length) return;
+      const r = box.getBoundingClientRect();
+      const t = end - (1 - (e.clientX - r.left) / r.width) * SPAN;
+      const p = points.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+      cross.hidden = false;
+      cross.style.left = `${(x(p.t) / W) * 100}%`;
+      readout.textContent = `${fmt(p.v)} at ${fmtTime(p.t, { second: '2-digit' })}`;
+    },
+    onpointerleave: () => { cross.hidden = true; readout.textContent = 'last 15 minutes'; } },
+  plot, cross, h('small', { class: 'ymax' }, fmt(max)));
+  return h('div', { class: 'panel chart' }, h('div', { class: 'row' }, h('h3', { style: { margin: 0 } }, title), h('span', { class: 'spacer' }), readout),
+    box, h('div', { class: 'times' }, h('span', {}, '15 min ago'), h('span', {}, 'now')));
+}
+
+/** Whether a stream keeps up with real time, as a badge. */
+function healthBadge(ahead, speed) {
+  if (ahead == null) return h('span', { class: 'badge' }, 'starting');
+  if (ahead < 0) return h('span', { class: 'badge warn' }, `⚠ ${-ahead}s behind`);
+  if (speed != null && speed < 1.1) return h('span', { class: 'badge warn' }, '⚠ barely keeping up');
+  return h('span', { class: 'badge ok' }, `✓ ${ahead}s buffered`);
+}
+
+async function viewStats() {
+  const tiles = h('div', { class: 'stat-tiles' });
+  const charts = h('div', { class: 'stat-charts' });
+  const streams = h('div', { class: 'panel', style: { overflowX: 'auto' } });
+  $view.replaceChildren(h('h1', {}, 'Stats'), h('p', { class: 'sub' }, 'What the server is doing right now. Updates every 5 seconds.'), tiles, streams, charts);
+  const tile = (label, value, note) => h('div', { class: 'panel tile' }, h('div', { class: 'muted' }, label), h('b', {}, value), h('small', { class: 'muted' }, note));
+  const load = async () => {
+    let s;
+    try { s = await api('/api/stats'); } catch (e) { return toast(e.message, true); }
+    const watching = new Set(s.channels.flatMap((c) => [...c.viewers, ...c.transcodes.flatMap((t) => t.viewers)]));
+    const transcodes = s.channels.flatMap((c) => c.transcodes).filter((t) => t.mode === 'transcoding').length;
+    tiles.replaceChildren(
+      tile('CPU', s.cpu.percent == null ? '–' : `${s.cpu.percent}%`, `of ${s.cpu.cores} core${s.cpu.cores === 1 ? '' : 's'}`),
+      tile('Memory', `${Math.round((1 - s.memory.free / s.memory.total) * 100)}%`, `${gb(s.memory.total - s.memory.free)} of ${gb(s.memory.total)}`),
+      tile('Sending to players', mbps(s.sent.rate), `${gb(s.sent.total)} since the server started`),
+      tile('Playing', `${s.channels.length} channel${s.channels.length === 1 ? '' : 's'}`, `${transcodes} transcoding · ${watching.size} device${watching.size === 1 ? '' : 's'}`),
+      s.buffer ? tile('Buffer space', `${Math.round((1 - s.buffer.free / s.buffer.total) * 100)}% used`, `${gb(s.buffer.free)} free`) : '');
+    const row = (cells) => h('tr', {}, cells.map((c) => h('td', {}, c)));
+    const cpu = (n) => (n == null ? '–' : `${n}%`);
+    streams.replaceChildren(h('h2', {}, 'Streams'), s.channels.length
+      ? h('table', { class: 'slots stats' },
+        h('tr', {}, ['Channel', 'Version', 'Bitrate', 'Speed', 'CPU', 'Keeping up', 'Devices'].map((t) => h('th', {}, t))),
+        s.channels.map((c) => [
+          row([[h('b', {}, `${c.number} · ${c.name}`), h('div', { class: 'muted' }, c.title || c.message || c.state)],
+            ['Original', h('div', { class: 'muted' }, [c.height && `${c.height}p`, c.codec, c.reencoding && 're-encoding'].filter(Boolean).join(' · '))],
+            mbps(c.bitrate), '–', cpu(c.cpu), healthBadge(c.ahead), c.viewers.join(', ') || '–']),
+          c.transcodes.map((t) => row(['',
+            [t.resolution, h('div', { class: 'muted' }, t.mode === 'copying' ? 'passed on as it is' : t.mode)],
+            [mbps(t.bitrate), c.bitrate && t.bitrate < c.bitrate ? h('div', { class: 'muted' }, `${Math.round((1 - t.bitrate / c.bitrate) * 100)}% smaller`) : null],
+            t.speed == null ? '–' : `${t.speed.toFixed(1)}×`, cpu(t.cpu), healthBadge(t.ahead, t.speed), t.viewers.join(', ') || '–']))]))
+      : h('p', { class: 'muted' }, 'Nothing is playing. Tune in to a channel and it shows up here.'),
+    h('p', { class: 'hint' }, 'Speed is how fast video is transcoded compared to real time: below 1× players will stall. CPU here is per core, so 200% is two cores. "Original" is what the server downloads, once per channel.'));
+    // Redrawing under the pointer would drop the reading.
+    if (!charts.matches(':hover')) {
+      charts.replaceChildren(timeChart('CPU', s.history.map((p) => ({ t: p.t, v: p.cpu })), (v) => `${Math.round(v)}%`, 100),
+        timeChart('Sending to players', s.history.map((p) => ({ t: p.t, v: p.sent })), mbps));
+    }
+  };
+  every(5000, load);
+}
+
 // ---------------------------------------------------------------- connect
 
 async function viewConnect() {
@@ -1233,6 +1320,9 @@ async function viewConnect() {
       h('h2', {}, 'IPTV players (VLC, Kodi, TiviMate, Jellyfin, Plex…)'),
       copyRow('M3U playlist', i.m3uUrl),
       copyRow('XMLTV guide', i.epgUrl),
+      h('h3', {}, 'Lower-bandwidth playlists'),
+      h('p', { class: 'hint' }, 'The same channels and guide, transcoded on this server to a smaller picture and bitrate. The server still downloads the original file, and transcoding needs CPU for each channel and resolution being watched.'),
+      i.playlistResolutions.map((r) => copyRow(`M3U playlist, ${r}`, `${i.m3uUrl}?res=${r}`)),
       access.hasPin ? h('p', { class: 'hint' }, 'Add ?pin=<your PIN> to both URLs to include the channels the PIN unlocks.') : null),
     access.profiles.length ? h('div', { class: 'panel' },
       h('h2', {}, 'Nuvio profiles'),
@@ -1241,7 +1331,7 @@ async function viewConnect() {
       access.profiles.map((p) => h('div', {},
         h('h3', {}, p.name),
         copyRow('Addon manifest URL', p.manifestUrl),
-        copyRow('M3U playlist', p.m3uUrl)))) : null,
+        copyRow('M3U playlist', p.m3uUrl)))) : '',
     h('div', { class: 'panel' },
       h('h2', {}, 'Server'),
       h('div', { class: 'muted' }, `ffmpeg: ${i.ffmpeg.ok ? `${i.ffmpeg.version}${i.ffmpeg.burst ? '' : ' (old version: tuning in is slower)'}` : `not found — ${i.ffmpeg.error}`}`),
@@ -1260,6 +1350,7 @@ async function route() {
     if (v === 'channels') await viewChannels(arg);
     else if (v === 'commercials') await viewCommercials();
     else if (v === 'utilities') await viewUtilities();
+    else if (v === 'stats') await viewStats();
     else if (v === 'settings') await viewSettings();
     else if (v === 'connect') await viewConnect();
     else await viewGuide();
