@@ -83,6 +83,28 @@ test('stats: bitrates come from the newest segments, CPU time from /proc', async
   assert.deepEqual(s.channels, []);
 });
 
+test('a program joined part-way, whose sound starts seconds after its picture, is transcoded from its first segment', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-late-'));
+  const r = Object.create(ChannelRunner.prototype);
+  Object.assign(r, { channelId: 0, dir, segments: [], programs: new Map(), cancelled: new Set(), program: 0, nextSeq: 0, renditions: new Map(),
+    contentTotal: 0, maxTarget: 6, visible: 0, timeBase: null, waiters: [], viewers: new Map(), stopped: false });
+  const v = new Rendition(r, 360, { tonemap: false });
+  r.renditions.set(360, v);
+  try {
+    // Keyframes 5s apart and sound from 4s on, as after copying from a point between two keyframes.
+    await r.runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=size=640x480:rate=25:duration=20',
+      '-itsoffset', '4', '-f', 'lavfi', '-i', 'sine=duration=16', '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '125', '-c:a', 'aac']);
+    await until('it is encoded', () => v.segments.reduce((a, s) => a + s.duration, 0) > 19.5);
+    assert.equal(v.program, 1, 'the first try worked');
+    assert.equal(v.segments[0].contentStart, 0);
+    const kinds = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', path.join(v.dir, v.segments.at(-1).name)], { encoding: 'utf8' });
+    assert.match(kinds, /video[^]*audio/);
+  } finally {
+    r.stopped = true;
+    v.stop();
+  }
+});
+
 test('a rendition follows the channel through programs and skips, on the same timestamps', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-rend-'));
   // A runner without its playout loop, as in playout.test.js.

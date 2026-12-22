@@ -24,6 +24,10 @@ const LAG_WARN_SECONDS = 5; // this far behind while the channel itself is on ti
 const LAG_LOG_MS = 60000;
 // The timestamp ffmpeg's MPEG-TS muxer gives to time zero. Segments read back in already have it added.
 const TS_ZERO = 1.4;
+// Joining a program part-way, the copied video starts at the keyframe before that point but the sound only at the
+// point itself, seconds later. ffmpeg has to look that far for the sound, or it gives up on the file. It stops
+// looking as soon as it has found both.
+const PROBE = ['-analyzeduration', '30000000', '-probesize', '100000000'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** "720p" or "720" -> 720; null for anything that isn't one of HEIGHTS. */
@@ -171,7 +175,7 @@ export class Rendition extends Timeline {
     const meta = this.runner.programs.get(first.program) || {};
     const playlist = path.join(this.dir, `p${n}_.m3u8`);
     const out = encodeArgs(this.height, meta.source, { tonemap: this.caps.tonemap, audioCodec: meta.audioCodec, forceEncode });
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-analyzeduration', '2000000', '-copyts', '-f', 'mpegts', '-i', 'pipe:0',
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...PROBE, '-copyts', '-f', 'mpegts', '-i', 'pipe:0',
       '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', ...out, '-max_muxing_queue_size', '2048', '-output_ts_offset', String(-TS_ZERO),
       '-f', 'hls', '-hls_time', String(SEGMENT_SECONDS), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];
@@ -182,7 +186,7 @@ export class Rendition extends Timeline {
     const proc = spawn(config.ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'] });
     this.proc = proc;
     let stderr = '';
-    proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(0, 4000); });
     proc.stdin.on('error', () => {}); // ffmpeg went away: its exit code says why
     let drained = () => {};
     proc.stdin.on('drain', () => drained());
@@ -244,8 +248,10 @@ export class Rendition extends Timeline {
     ingest();
     if (this.proc === proc) this.proc = null;
     if (code !== 0 && !this.stopped && !this.dropped) {
-      log.warn(`ffmpeg exited ${code} on channel ${id} ${this.height}p: ${stderr.trim().split('\n').slice(-3).join(' | ')}`);
+      log.warn(`ffmpeg exited ${code} on channel ${id} ${this.height}p: ${stderr.trim().split('\n').slice(0, 4).join(' | ')}`);
     }
+    // Nothing came out of it: the next try starts from the same segment, so viewers don't lose it. Only once.
+    if (code !== 0 && !seen && !forceEncode && !this.dropped) this.fed = first.seq - 1;
     return { code, fellBehind };
   }
 
