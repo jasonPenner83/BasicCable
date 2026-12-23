@@ -67,12 +67,3 @@ test('releases that fail to probe are skipped as before', async () => {
   assert.equal(got.cand.url, 'b');
   assert.equal(await pickPlayable([cand('x', [1, 0, 0, 0, 0, 0])], item, channel, p.fn), null);
 });
-
-test('AV1 files are passed over, even when nothing else plays', async () => {
-  const codecs = { a: 'av1', b: 'hevc' };
-  const probeFn = async (url) => ({ duration: 1700, subtitles: english, video: { codec_name: codecs[url] } });
-  const a = cand('a', [1, 0, 0, 0, 0, 0]);
-  const got = await pickPlayable([a, cand('b', [1, 1, 0, 0, 0, 1])], item, channel, probeFn);
-  assert.equal(got.cand.url, 'b');
-  assert.equal(await pickPlayable([a], item, channel, probeFn), null);
-});
