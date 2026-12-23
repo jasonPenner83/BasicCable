@@ -17,6 +17,8 @@ import { STATES, ensureTeamIndex, indexStatus, teamsInState, teamKey, defaultOn,
 import { allSets, ensureSet, scanOwn, listTracks, knownSet } from './music.js';
 import { listAddons, setAddonStatus, refreshManifests, catalogTree, catalogPage, catalogSourceName, resolveCatalog, addonAllowed, isRestricted, typeLabel, ADDON_STATUSES } from './catalogs.js';
 import * as nuvio from './nuvio.js';
+import * as playlists from './playlists.js';
+import { isFileItem } from './labels.js';
 import { channelRef, profileKey, setPin, hasPin, rotateSecret, PIN_RE, resetPinFailures } from './access.js';
 import { rememberMetaSource } from './metadata.js';
 
@@ -73,6 +75,8 @@ function channelInput(b, partial = false) {
     if (o.access !== undefined) out.options.access = accessInput(o.access);
     // A generated channel's settings (weather place, forecast length...) travel with it, e.g. in a backup.
     if (o.utility && typeof o.utility === 'object' && UTILITY_KINDS[o.utility.kind]) out.options.utility = o.utility;
+    // The playlist entry a live channel carries.
+    if (o.live?.key) out.options.live = { playlist: Number(o.live.playlist) || 0, key: String(o.live.key) };
   }
   return out;
 }
@@ -211,6 +215,7 @@ function publicSettings(s = store.getSettings()) {
 // ---------------------------------------------------------------------------
 // Backup / restore
 
+const PLAYLIST_BODY_MAX = 50 * 1024 * 1024;
 const BACKUP_VERSION = 1;
 const BACKUP_APPS = ['basiccable', 'streamtube'];
 const SETTINGS_KEYS = ['streamAddons', 'metaAddon', 'timezone', 'publicUrl', 'defaultResolution', 'oneStreamPerIp', 'preferKeywords', 'blockKeywords', 'prefetchMinutes'];
@@ -249,9 +254,13 @@ function exportBackup({ includeSettings = false } = {}) {
     progress: progressNow(c.id),
   }));
   const out = { app: 'basiccable', version: BACKUP_VERSION, exportedAt: new Date().toISOString(), channels };
+  const lists = store.all('SELECT id, name FROM playlists');
+  if (lists.length) out.playlistNames = Object.fromEntries(lists.map((p) => [p.id, p.name]));
   if (includeSettings) {
     const s = store.getSettings();
     out.settings = Object.fromEntries(SETTINGS_KEYS.map((k) => [k, s[k]]));
+    // Playlist links often hold a login, so they only travel with the settings.
+    out.playlists = store.all('SELECT id, name, url, body, guide_url FROM playlists ORDER BY id');
   }
   return out;
 }
@@ -295,12 +304,43 @@ async function importBackup(data, { replace = false, includeSettings = false } =
   });
 
   if (includeSettings && data.settings) await applySettings(data.settings);
+  const failedPlaylists = await restorePlaylists(created, data, includeSettings);
   for (const ch of created) if (ch.options?.utility) warmUtility(ch); // a weather channel's music starts downloading
   // Guides need metadata lookups; build them in the background.
   (async () => {
     for (const ch of created) await buildChannel(ch.id).catch((e) => log.error(`guide build after import failed for ${ch.name}:`, e));
   })();
-  return { imported: created.length, replaced: replace, settings: !!(includeSettings && data.settings) };
+  return { imported: created.length, replaced: replace, settings: !!(includeSettings && data.settings), failedPlaylists };
+}
+
+/**
+ * Give restored live channels their playlist on this install: the one with the same link or name, or else the
+ * backup's own (when restoring settings). Returns the names of the playlists that couldn't be loaded.
+ */
+async function restorePlaylists(created, data, addMissing) {
+  const failed = [];
+  const ids = new Map(); // id in the backup -> id here
+  const here = store.all('SELECT id, name, url FROM playlists');
+  const names = data.playlistNames || {};
+  const saved = new Map((data.playlists || []).map((p) => [Number(p.id), p]));
+  for (const old of new Set([...saved.keys(), ...Object.keys(names).map(Number)])) {
+    const p = saved.get(old);
+    const match = here.find((x) => p?.url && x.url === p.url) || here.find((x) => x.name === (p?.name ?? names[old]));
+    if (match) ids.set(old, match.id);
+    else if (p && addMissing) {
+      try {
+        ids.set(old, (await playlists.addPlaylist({ name: p.name, url: p.url, text: p.body, guideUrl: p.guide_url })).id);
+      } catch (e) {
+        failed.push(p.name);
+        log.warn(`restore: playlist ${p.name}: ${e.message}`);
+      }
+    }
+  }
+  for (const c of created) {
+    const live = c.options?.live;
+    if (live) store.updateChannel(c.id, { options: { live: { playlist: ids.get(live.playlist) || 0, key: live.key } } });
+  }
+  return failed;
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +357,7 @@ async function updateChannelOp(cur, b) {
     (b.options && !!b.options.includeSpecials !== !!cur.options.includeSpecials) ||
     !!c.options?.keepPartsTogether !== !!cur.options?.keepPartsTogether ||
     noRepeatDays(c) !== noRepeatDays(cur) ||
+    (playlists.liveOf(c) && c.name !== cur.name) || // its guide shows the name where there's no program
     ads.breakAllowance(c) !== ads.breakAllowance(cur); // breaks need more (or less) room after each program
   if (b.resolution !== undefined || b.options || b.fallback !== undefined) {
     clearStreams(c.id);
@@ -413,7 +454,7 @@ async function testAddonOp(url) {
 async function channelStreamsOp(c, item, { fresh = false } = {}) {
   let candidates = [];
   let error = null;
-  if (item.type === 'utility') return { item: { ...item, label: itemLabel(item) }, target: c.resolution, fallback: c.fallback, error: 'This channel is generated live; it plays no files.', candidates: [] };
+  if (!isFileItem(item)) return { item: { ...item, label: itemLabel(item) }, target: c.resolution, fallback: c.fallback, error: 'This channel is live; it plays no files.', candidates: [] };
   try {
     candidates = await findStreams(item, c, { fresh });
   } catch (e) {
@@ -477,7 +518,63 @@ async function configureUtilityOp(kind, body) {
   return { ...listUtilities().find((u) => u.kind === kind), rejected: notes.rejected || [] };
 }
 
+// ---------------------------------------------------------------------------
+// Playlists (M3U) and the channels made from them
+
+/** After a playlist changed: load its guide again and write its channels' guides, without keeping anyone waiting. */
+function refreshPlaylistGuide(id) {
+  playlists.refreshGuide(id)
+    .then(async () => { for (const c of playlists.playlistChannels(id)) await rebuild(c.id); })
+    .catch((e) => log.warn(`playlist guide: ${e.message}`));
+}
+
+async function updatePlaylistOp(id, body) {
+  const p = await playlists.updatePlaylist(id, body);
+  refreshPlaylistGuide(p.id);
+  return playlists.publicPlaylist(p);
+}
+
+async function refreshPlaylistOp(id) {
+  const p = playlists.requirePlaylist(id);
+  await playlists.refreshPlaylist(p.id);
+  refreshPlaylistGuide(p.id);
+  return playlists.publicPlaylist(playlists.requirePlaylist(p.id));
+}
+
+/** Delete a playlist. One with channels only goes together with them. */
+function deletePlaylistOp(id, { withChannels = false } = {}) {
+  const p = playlists.requirePlaylist(id);
+  const used = playlists.playlistChannels(p.id);
+  if (used.length && !withChannels) throw new HttpError(409, `${used.length} channel${used.length === 1 ? ' plays' : 's play'} from this playlist`);
+  for (const c of used) deleteChannelOp(c);
+  playlists.deletePlaylist(p.id);
+}
+
+const MAX_NEW_CHANNELS = 200;
+
+/** Make a channel of each picked playlist entry; ones that already are a channel are left alone. */
+async function addPlaylistChannelsOp(id, keys) {
+  const p = playlists.requirePlaylist(id);
+  const list = [...new Set((Array.isArray(keys) ? keys : []).map(String))];
+  if (!list.length) throw new HttpError(400, 'Pick at least one channel');
+  if (list.length > MAX_NEW_CHANNELS) throw new HttpError(400, `Add at most ${MAX_NEW_CHANNELS} channels at a time`);
+  const used = new Set(playlists.playlistChannels(p.id).map((c) => c.options.live.key));
+  const created = store.tx(() => list.filter((k) => !used.has(k)).map((key) => {
+    const e = store.get('SELECT * FROM playlist_entries WHERE playlist_id = ? AND key = ?', p.id, key);
+    if (!e) throw new HttpError(404, 'That channel is no longer in the playlist');
+    return store.createChannel({
+      name: e.name, logo: e.logo, resolution: store.getSettings().defaultResolution, fill_mode: 'sequential', round_minutes: 0,
+      options: { live: { playlist: p.id, key }, subtitles: 'off', noRepeatDays: 0, commercialsPerBreak: 0, upNextOverlay: false, audio: 'aac', audioLanguage: 'eng' },
+    });
+  }));
+  for (const c of created) await buildChannel(c.id);
+  if (created.length) refreshPlaylistGuide(p.id);
+  return created;
+}
+
 export const ops = {
+  addPlaylist: async (b) => playlists.publicPlaylist(await playlists.addPlaylist(b)), updatePlaylist: updatePlaylistOp, refreshPlaylist: refreshPlaylistOp,
+  deletePlaylist: deletePlaylistOp, addPlaylistChannels: addPlaylistChannelsOp,
   channelInput, slotInput, contentInput, normTypes, rebuild, applySettings, exportBackup, importBackup, channelDetail, configureUtility: configureUtilityOp,
   createChannel: createChannelOp, updateChannel: updateChannelOp, deleteChannel: deleteChannelOp,
   addSource: addSourceOp, updateSource: updateSourceOp, deleteSource: deleteSourceOp,
@@ -787,6 +884,24 @@ export function registerApi(router) {
   router.get('/api/status', (req, res) => send(res, 200, { runners: runnerStatus() }), A);
 
   router.get('/api/stats', (req, res) => send(res, 200, stats()), A);
+
+  // --- M3U playlists and the live channels in them
+  router.get('/api/playlists', (req, res) => send(res, 200, { playlists: playlists.listPlaylists() }), A);
+  router.post('/api/playlists', async (req, res) => send(res, 201, await ops.addPlaylist(await readJson(req, PLAYLIST_BODY_MAX))), A);
+  router.put('/api/playlists/:id', async (req, res, { id }) => send(res, 200, await updatePlaylistOp(id, await readJson(req, PLAYLIST_BODY_MAX))), A);
+  router.delete('/api/playlists/:id', (req, res, { id }) => {
+    deletePlaylistOp(id, { withChannels: new URL(req.url, 'http://x').searchParams.get('channels') === '1' });
+    send(res, 200, { ok: true });
+  }, A);
+  router.post('/api/playlists/:id/refresh', async (req, res, { id }) => send(res, 200, await refreshPlaylistOp(id)), A);
+  router.get('/api/playlists/:id/entries', (req, res, { id }) => {
+    const u = new URL(req.url, 'http://x').searchParams;
+    send(res, 200, playlists.browsePlaylist(id, { q: u.get('q') || '', group: u.get('group') || '', skip: u.get('skip'), limit: u.get('limit') }));
+  }, A);
+  router.post('/api/playlists/:id/channels', async (req, res, { id }) => {
+    const created = await addPlaylistChannelsOp(id, (await readJson(req)).keys);
+    send(res, 201, { created: created.map((c) => ({ id: c.id, number: c.number, name: c.name })) });
+  }, A);
 
   // --- utility channels and their music
   router.get('/api/utilities', (req, res) => send(res, 200, { utilities: listUtilities(), music: allSets() }), A);

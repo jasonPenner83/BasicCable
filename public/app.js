@@ -128,7 +128,7 @@ async function viewGuide() {
 /** The second line under a program's title: episode, "Movie", or what a generated channel shows. */
 function subLabel(it) {
   if (!it) return '';
-  if (it.type === 'utility') return it.episode_title || 'Live';
+  if (it.type === 'utility' || it.type === 'live') return it.episode_title || 'Live';
   if (it.season != null) return `S${String(it.season).padStart(2, '0')}E${String(it.episode).padStart(2, '0')} · ${it.episode_title || ''}`;
   return 'Movie';
 }
@@ -187,7 +187,7 @@ function epgGrid(data) {
     return h('div', { class: 'epg-row' },
       h('div', { class: 'epg-chan', onclick: () => { location.hash = `#/channels/${c.id}`; } },
         h('span', { class: 'num' }, c.number),
-        h('div', { style: { minWidth: 0 } }, h('div', { class: 'nm' }, c.name), h('small', {}, `${c.resolution}p${c.enabled ? '' : ' · disabled'}`))),
+        h('div', { style: { minWidth: 0 } }, h('div', { class: 'nm' }, c.name), h('small', {}, `${c.items.some((i) => i.type === 'live') ? 'Live TV' : `${c.resolution}p`}${c.enabled ? '' : ' · disabled'}`))),
       track);
   });
 
@@ -214,13 +214,13 @@ async function showProgram(channel, it) {
         h('div', { class: 'muted' }, `Channel ${channel.number} · ${channel.name}`),
         h('h2', { style: { margin: '4px 0' } }, it.label),
         h('div', { class: 'row muted' }, `${fmtDay(it.start)} · ${fmtTime(it.start)}–${fmtTime(it.end)}`,
-          h('span', { class: 'badge' }, it.origin === 'slot' ? 'time slot' : 'auto-fill'),
+          h('span', { class: 'badge' }, it.type === 'live' ? 'live TV' : it.origin === 'slot' ? 'time slot' : 'auto-fill'),
           it.truncated ? h('span', { class: 'badge warn' }, 'cut short') : null,
           live ? h('span', { class: 'badge live' }, `LIVE · ${dur(t - it.start)} in`) : null),
         h('p', {}, it.description || ''),
         h('div', { class: 'row' },
           h('a', { class: 'btn primary', href: stremioLink(channel.ref || channel.id) }, 'Open in Stremio'),
-          h('button', { class: 'btn', onclick: (e) => busy(e.currentTarget, () => loadCandidates(channel, it, candBox, true)) }, 'Which stream would play?'),
+          it.type === 'live' ? null : h('button', { class: 'btn', onclick: (e) => busy(e.currentTarget, () => loadCandidates(channel, it, candBox, true)) }, 'Which stream would play?'),
           h('button', { class: 'btn ghost', onclick: closeModal }, 'Close')))),
     candBox);
 }
@@ -255,6 +255,7 @@ async function viewChannels(id) {
   if (!id || id === 'new') return editor.append(channelForm(null));
   const ch = channels.find((c) => String(c.id) === id);
   if (!ch) return editor.append(h('div', { class: 'empty' }, 'Channel not found.'));
+  if (ch.options?.live) return editor.append(liveChannelForm(ch), dangerPanel(ch));
   if (ch.options?.utility) {
     editor.append(channelForm(ch),
       h('div', { class: 'panel' }, h('h2', {}, 'Generated channel'),
@@ -264,6 +265,40 @@ async function viewChannels(id) {
     return;
   }
   editor.append(channelForm(ch), poolPanel(ch), slotsPanel(ch), breaksPanel(ch), historyPanel(ch), dangerPanel(ch));
+}
+
+/** A channel from a playlist: only what applies to a live stream. */
+function liveChannelForm(ch) {
+  const o = ch.options;
+  const f = {
+    name: h('input', { type: 'text', value: ch.name }),
+    number: h('input', { type: 'number', min: 1, value: ch.number }),
+    logo: h('input', { type: 'url', value: ch.logo, placeholder: 'optional image URL' }),
+    resolution: h('select', {}, (state.info?.resolutions || [2160, 1440, 1080, 720, 576, 480]).map((r) => h('option', { value: r, selected: r === ch.resolution }, r === 2160 ? '2160p (4K)' : `${r}p`))),
+    audioLanguage: h('input', { type: 'text', value: o.audioLanguage || 'eng', maxlength: 3 }),
+    enabled: h('input', { type: 'checkbox', checked: !!ch.enabled }),
+  };
+  const accessBox = accessFields({ restricted: false, pin: true, profiles: [], ...(o.access || {}) });
+  const save = (btn) => busy(btn, async () => {
+    await api(`/api/channels/${ch.id}`, { method: 'PUT', body: {
+      name: f.name.value, number: Number(f.number.value), logo: f.logo.value, resolution: Number(f.resolution.value), enabled: f.enabled.checked,
+      options: { ...o, audioLanguage: f.audioLanguage.value, access: accessBox.value() },
+    } });
+    toast('Channel saved');
+    route();
+  });
+  const field = (label, el, hint) => h('label', { class: 'field' }, label, el, hint ? h('span', { class: 'hint' }, hint) : null);
+  return h('div', { class: 'panel' },
+    h('img', { class: 'chan-art', src: ch.art, alt: `${ch.name} channel art` }),
+    h('h2', {}, `${ch.number} · ${ch.name}`),
+    h('p', { class: 'hint', style: { marginBottom: '12px' } }, 'Live TV from one of your ', h('a', { href: `#/playlists/${o.live.playlist}` }, 'playlists'), ', so it has no pool, time slots or commercial breaks.'),
+    h('div', { class: 'grid-form' },
+      field('Name', f.name), field('Channel number', f.number), field('Logo', f.logo),
+      field('Largest resolution', f.resolution, 'For streams that come in several sizes'),
+      field('Audio language', f.audioLanguage, 'ISO 639-2, e.g. eng, spa, jpn')),
+    accessBox.el,
+    h('div', { class: 'row', style: { marginTop: '14px' } }, h('label', { class: 'check' }, f.enabled, 'Enabled'), h('span', { class: 'spacer' }),
+      h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget) }, 'Save')));
 }
 
 function channelForm(ch) {
@@ -1193,6 +1228,7 @@ function backupPanel() {
     if (replace.checked && !confirm('Replace every channel on this install with the ones in the backup?')) return;
     const r = await api('/api/restore', { method: 'POST', body: { backup, replace: replace.checked, includeSettings: importSettings.checked } });
     toast(`Imported ${r.imported} channel${r.imported === 1 ? '' : 's'}${r.settings ? ' and settings' : ''}; guides are being built`);
+    if (r.failedPlaylists?.length) toast(`Couldn't load these playlists: ${r.failedPlaylists.join(', ')}`, true);
   });
   const download = () => { location.href = `/api/backup${withSettings.checked ? '?settings=1' : ''}`; };
   return h('div', { class: 'panel', style: { marginTop: '16px' } },
@@ -1209,6 +1245,124 @@ function backupPanel() {
       h('label', { class: 'check' }, importSettings, 'Also restore settings from the file'),
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary', onclick: (e) => restore(e.currentTarget) }, 'Import')));
+}
+
+// ---------------------------------------------------------------- playlists
+
+async function viewPlaylists(id) {
+  const { playlists } = await api('/api/playlists');
+  const open = playlists.find((p) => String(p.id) === id);
+  $view.replaceChildren(
+    h('h1', {}, 'Playlists'),
+    h('p', { class: 'sub' }, 'Live TV from M3U playlists. Add a playlist, pick channels from it, and they join the guide, Stremio and your own playlist like any other channel.'),
+    open ? '' : addPlaylistPanel(),
+    ...(open ? [playlistPanel(open, true), playlistBrowser(open)] : playlists.map((p) => playlistPanel(p))));
+}
+
+/** A link or a file, a name and a guide link. `body()` is what the API takes. */
+function playlistFields(p = null) {
+  const f = {
+    url: h('input', { type: 'url', placeholder: p?.host ? `${p.host}/… (leave empty to keep it)` : 'https://example.com/playlist.m3u' }),
+    file: h('input', { type: 'file', accept: '.m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl' }),
+    name: h('input', { type: 'text', value: p?.name || '', placeholder: 'optional' }),
+    guide: h('input', { type: 'url', placeholder: p?.customGuide ? `${p.guideHost}/… (leave empty to keep it)` : p?.guideHost ? `${p.guideHost} (from the playlist)` : 'optional XMLTV link' }),
+  };
+  const field = (label, el, hint) => h('label', { class: 'field' }, label, el, hint ? h('span', { class: 'hint' }, hint) : null);
+  return {
+    el: h('div', { class: 'grid-form' }, field('Playlist link', f.url, 'M3U or M3U8. A link to a single live stream works too'), field('Or a file', f.file),
+      field('Name', f.name), field('TV guide link', f.guide, 'Only needed when the playlist doesn\'t name its own')),
+    async body() {
+      const b = { name: f.name.value.trim() };
+      if (f.url.value.trim()) b.url = f.url.value.trim();
+      else if (f.file.files[0]) b.text = await f.file.files[0].text();
+      if (f.guide.value.trim()) b.guideUrl = f.guide.value.trim();
+      return b;
+    },
+  };
+}
+
+function addPlaylistPanel() {
+  const fields = playlistFields();
+  const add = (btn) => busy(btn, async () => {
+    const p = await api('/api/playlists', { method: 'POST', body: await fields.body() });
+    toast(`${p.name}: ${p.entries} channel${p.entries === 1 ? '' : 's'}${p.skipped ? `, ${p.skipped} skipped` : ''}`);
+    location.hash = `#/playlists/${p.id}`;
+  });
+  return h('div', { class: 'panel' }, h('h2', {}, 'Add a playlist'), fields.el,
+    h('div', { class: 'row', style: { marginTop: '14px' } }, h('span', { class: 'hint' }, 'Use playlists you are entitled to watch. Links stay on this server.'), h('span', { class: 'spacer' }),
+      h('button', { class: 'btn primary', onclick: (e) => add(e.currentTarget) }, 'Add playlist')));
+}
+
+function playlistPanel(p, open = false) {
+  const missing = p.channels.filter((c) => c.missing);
+  const refresh = (btn) => busy(btn, async () => { await api(`/api/playlists/${p.id}/refresh`, { method: 'POST' }); toast('Playlist refreshed; its guide is loading'); route(); });
+  const remove = (btn) => {
+    const n = p.channels.length;
+    if (!confirm(`Remove the playlist "${p.name}"${n ? ` and the ${n} channel${n === 1 ? '' : 's'} made from it` : ''}?`)) return;
+    busy(btn, async () => { await api(`/api/playlists/${p.id}?channels=1`, { method: 'DELETE' }); toast('Playlist removed'); if (open) location.hash = '#/playlists'; else route(); });
+  };
+  const edit = () => {
+    const fields = playlistFields(p);
+    openModal(h('h2', {}, `Edit ${p.name}`), fields.el, h('div', { class: 'row', style: { marginTop: '14px' } },
+      p.customGuide ? h('button', { class: 'btn ghost', onclick: (e) => busy(e.currentTarget, () => save({ guideUrl: '' })) }, 'Remove my guide link') : null,
+      h('span', { class: 'spacer' }), h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'btn primary', onclick: (e) => busy(e.currentTarget, async () => save(await fields.body())) }, 'Save')));
+  };
+  const save = async (body) => { await api(`/api/playlists/${p.id}`, { method: 'PUT', body }); closeModal(); toast('Playlist saved'); route(); };
+  const guide = p.guideError ? `TV guide failed: ${p.guideError}` : p.guideHost ? `TV guide from ${p.guideHost}` : 'no TV guide';
+  return h('div', { class: 'panel' },
+    h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, p.name), h('span', { class: 'badge' }, `${p.entries} channels`),
+      p.channels.length ? h('span', { class: 'badge ok' }, `${p.channels.length} in use`) : null,
+      p.error ? h('span', { class: 'badge warn', title: p.error }, '⚠ refresh failed') : null,
+      h('span', { class: 'spacer' }),
+      open ? h('a', { class: 'btn small ghost', href: '#/playlists' }, 'All playlists') : h('a', { class: 'btn small primary', href: `#/playlists/${p.id}` }, 'Pick channels'),
+      p.host ? h('button', { class: 'btn small ghost', onclick: (e) => refresh(e.currentTarget) }, 'Refresh') : null,
+      h('button', { class: 'btn small ghost', onclick: edit }, 'Edit'),
+      h('button', { class: 'btn small danger', onclick: (e) => remove(e.currentTarget) }, 'Remove')),
+    h('p', { class: 'hint' }, `${p.host ? `From ${p.host}, updated ${fmtDay(p.fetchedAt)} ${fmtTime(p.fetchedAt)}` : 'From a file'} · ${guide}${p.skipped ? ` · ${p.skipped} skipped (films, protected or unsupported streams)` : ''}`),
+    p.error ? h('p', { class: 'hint' }, p.error) : null,
+    missing.length ? h('p', { class: 'hint' }, `No longer in the playlist: ${missing.map((c) => `${c.number} ${c.name}`).join(', ')}. They keep trying their last known link.`) : null);
+}
+
+/** Search a playlist's channels, tick some, and add them. */
+function playlistBrowser(p) {
+  const PAGE = 100;
+  const picked = new Map(); // key -> name
+  const q = h('input', { type: 'text', placeholder: 'Search channels', 'aria-label': 'Search channels', style: { flex: 1 } });
+  const group = h('select', { 'aria-label': 'Group' }, h('option', { value: '' }, 'All groups'));
+  const list = h('div', { class: 'live-list' });
+  const more = h('button', { class: 'btn ghost', onclick: (e) => busy(e.currentTarget, () => load(true)) }, 'Show more');
+  const count = h('span', { class: 'hint' });
+  const add = h('button', { class: 'btn primary', disabled: true, onclick: (e) => busy(e.currentTarget, async () => {
+    const r = await api(`/api/playlists/${p.id}/channels`, { method: 'POST', body: { keys: [...picked.keys()] } });
+    toast(r.created.length === 1 ? `${r.created[0].name} is now channel ${r.created[0].number}` : `Added ${r.created.length} channels`);
+    route();
+  }) }, 'Add channels');
+  const sync = () => { add.disabled = !picked.size; add.textContent = picked.size ? `Add ${picked.size} channel${picked.size === 1 ? '' : 's'}` : 'Add channels'; };
+  let shown = 0;
+  let request = 0;
+  const load = async (next = false) => {
+    const mine = ++request;
+    if (!next) shown = 0;
+    const r = await api(`/api/playlists/${p.id}/entries?q=${enc(q.value)}&group=${enc(group.value)}&skip=${shown}&limit=${PAGE}`);
+    if (mine !== request) return; // a newer search is on its way
+    if (group.options.length === 1) group.append(...r.groups.map((g) => h('option', { value: g.name }, `${g.name} (${g.count})`)));
+    const rows = r.entries.map((e) => h('label', { class: 'live-row' },
+      h('input', { type: 'checkbox', checked: e.channel != null || picked.has(e.key), disabled: e.channel != null,
+        onchange: (ev) => { if (ev.target.checked) picked.set(e.key, e.name); else picked.delete(e.key); sync(); } }),
+      poster(e.logo), h('span', { class: 'name' }, e.name), h('span', { class: 'muted' }, e.group),
+      e.channel != null ? h('span', { class: 'badge ok' }, `channel ${e.channel}`) : null));
+    if (next) list.append(...rows); else list.replaceChildren(...rows);
+    shown += r.entries.length;
+    more.hidden = shown >= r.total;
+    count.textContent = r.total ? `Showing ${shown} of ${r.total}` : 'Nothing matches';
+  };
+  const search = () => load().catch((e) => toast(e.message, true));
+  let timer;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 250); });
+  group.addEventListener('change', search);
+  search();
+  return h('div', { class: 'panel' }, h('div', { class: 'row' }, q, group, add), list, h('div', { class: 'row' }, count, more));
 }
 
 // ---------------------------------------------------------------- stats
@@ -1350,6 +1504,7 @@ async function route() {
     if (v === 'channels') await viewChannels(arg);
     else if (v === 'commercials') await viewCommercials();
     else if (v === 'utilities') await viewUtilities();
+    else if (v === 'playlists') await viewPlaylists(arg);
     else if (v === 'stats') await viewStats();
     else if (v === 'settings') await viewSettings();
     else if (v === 'connect') await viewConnect();

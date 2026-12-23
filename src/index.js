@@ -5,7 +5,7 @@ import { config, log } from './config.js';
 import { Router, send, serveStatic, authorize, clientIp, sameOrigin, trustedHost, HttpError } from './http.js';
 import { registerAddon } from './addon.js';
 import { registerApi } from './api.js';
-import { startScheduler } from './scheduler.js';
+import { startScheduler, buildChannel } from './scheduler.js';
 import { startReaper, ffmpegCaps, runnerStatus, stopRunner } from './playout.js';
 import { startPrefetcher } from './prefetch.js';
 import { mcpHandler } from './mcp.js';
@@ -17,6 +17,7 @@ import { store } from './db.js';
 import { startStats } from './stats.js';
 import { startMusic } from './music.js';
 import { startNuvioSync } from './nuvio.js';
+import { startPlaylists } from './playlists.js';
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -121,6 +122,7 @@ server.listen(config.port, config.host, async () => {
   startScheduler();
   startPrefetcher();
   startNuvioSync();
+  startPlaylists((id) => buildChannel(id));
   // Clean up any guide items an older build stretched too far.
   setTimeout(() => repairGuide().catch((e) => log.error('guide repair failed:', e)), 3000).unref?.();
   setTimeout(() => prerenderArt(store.listChannels()), 1000).unref?.();

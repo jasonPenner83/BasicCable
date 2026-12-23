@@ -20,7 +20,7 @@ export function recordAired(now = Date.now()) {
     `INSERT INTO history(channel_id, aired_at, ended_at, type, meta_id, video_id, title, episode_title, season, episode, complete)
      SELECT e.channel_id, e.start, e.end, e.type, e.meta_id, e.video_id, e.title, e.episode_title, e.season, e.episode, 1 - e.truncated
      FROM epg e JOIN channels c ON c.id = e.channel_id
-     WHERE c.enabled = 1 AND e.end - e.start >= ? AND e.start + MIN(?, e.end - e.start) <= ?
+     WHERE c.enabled = 1 AND e.type != 'live' AND e.end - e.start >= ? AND e.start + MIN(?, e.end - e.start) <= ?
      ON CONFLICT(channel_id, video_id, aired_at) DO UPDATE SET ended_at = excluded.ended_at, complete = excluded.complete
      WHERE ended_at != excluded.ended_at OR complete != excluded.complete`,
     MIN, ON_AIR, now,

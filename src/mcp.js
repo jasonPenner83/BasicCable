@@ -12,7 +12,8 @@ import { itemLabel, replaceItem, contentMinutes } from './scheduler.js';
 import { runnerStatus, ffmpegCaps, interruptRunner, publishedEdge } from './playout.js';
 import { addonBase } from './picker.js';
 import { repairGuide } from './repair.js';
-import { daysLabel } from './labels.js';
+import { daysLabel, isFileItem } from './labels.js';
+import { listPlaylists, browsePlaylist, liveOf } from './playlists.js';
 import { recentlyShown, noRepeatDays } from './history.js';
 import { listBundles, perBreak, breakAllowance, MAX_PER_BREAK } from './commercials.js';
 import { parseDays, parseClock, parseDuration, minutesBetween, parseTitleSpec, normTitle, parseResolution } from './nl.js';
@@ -177,6 +178,7 @@ function nowNext(c, now = Date.now()) {
 
 function channelConfigLine(c) {
   const o = c.options || {};
+  if (liveOf(c)) return ['live channel from a playlist', c.enabled ? null : 'DISABLED'].filter(Boolean).join(' · ');
   return [`${c.resolution}p (fallback ${c.fallback})`, { shuffle: 'shuffle shows', sequential: 'rotate shows in order', random: 'random episodes' }[c.fill_mode],
     `round to ${c.round_minutes || 0} min`, `subtitles ${o.subtitles || 'auto'}`, `audio ${o.audio || 'aac'}/${o.audioLanguage || 'eng'}`,
     o.excludeKeywords?.length ? `skip: ${o.excludeKeywords.join(', ')}` : null, o.avoidDolbyVision === false ? 'allows Dolby Vision' : null,
@@ -195,8 +197,8 @@ function channelSummary(c, now = Date.now()) {
     channelConfigLine(c),
     cur ? `Now: ${itemLabel(cur)} (${mmss(now - cur.start)} in, until ${fmtTime(cur.end)})` : 'Now: nothing scheduled',
     next ? `Next ${fmtTime(next.start)}: ${itemLabel(next)}` : null,
-    `Pool: ${sources.length ? sources.map(sourceLabel).join('; ') : 'empty'}`,
-    slots.length ? `Slots:\n${slots.map((s) => `- ${slotLabel(s)}`).join('\n')}` : 'Slots: none (pool all day)',
+    liveOf(c) ? null : `Pool: ${sources.length ? sources.map(sourceLabel).join('; ') : 'empty'}`,
+    liveOf(c) ? null : slots.length ? `Slots:\n${slots.map((s) => `- ${slotLabel(s)}`).join('\n')}` : 'Slots: none (pool all day)',
   ].filter(Boolean).join('\n');
 }
 
@@ -701,6 +703,65 @@ function registerTools(server) {
       `Remaining:\n${store.listSlots(c.id).map((s) => `- ${slotLabel(s)}`).join('\n') || '- none (pool all day)'}`);
   });
 
+  // ---- live channels from M3U playlists
+
+  const playlistByRef = (ref) => {
+    const all = listPlaylists();
+    const p = all.find((x) => String(x.id) === String(ref)) || all.find((x) => normTitle(x.name) === normTitle(String(ref)));
+    if (!p) throw new Error(`No playlist "${ref}". Playlists: ${all.map((x) => x.name).join(', ') || 'none yet'}.`);
+    return p;
+  };
+
+  server.registerTool('basiccable_browse_playlists', {
+    title: 'Browse M3U playlists',
+    description: 'Without arguments, lists the M3U playlists that live channels come from. With a playlist, searches the channels in it, to add with basiccable_add_live_channels.',
+    inputSchema: z.object({
+      playlist: z.union([z.string(), z.number()]).optional().describe('Playlist name or id'),
+      query: z.string().default('').describe('Words in the channel name'),
+      limit: z.number().int().min(1).max(200).default(50),
+    }),
+    annotations: RO,
+  }, async ({ playlist, query, limit }) => {
+    if (playlist === undefined) {
+      return text(listPlaylists().map((p) => `- ${p.name}: ${p.entries} channels, ${p.channels.length} in use${p.error ? ` (last refresh failed: ${p.error})` : ''}`).join('\n') || 'No playlists yet.');
+    }
+    const r = browsePlaylist(playlistByRef(playlist).id, { q: query, limit });
+    return text(`${r.total} channels${r.total > r.entries.length ? `, first ${r.entries.length}` : ''}:\n${r.entries.map((e) => `- ${e.name}${e.group ? ` (${e.group})` : ''}${e.channel ? ` [channel ${e.channel}]` : ''}`).join('\n')}`);
+  });
+
+  server.registerTool('basiccable_add_playlist', {
+    title: 'Add M3U playlist',
+    description: 'Add an M3U playlist of live channels the user is entitled to watch. This only makes its channels available: add the ones wanted with basiccable_add_live_channels.',
+    inputSchema: z.object({
+      url: z.string().describe('Link to the M3U playlist'),
+      name: z.string().optional(),
+      guide_url: z.string().optional().describe('XMLTV guide link, if the playlist does not name one'),
+    }),
+    annotations: WRITE,
+  }, async ({ url, name, guide_url }) => {
+    const p = await ops.addPlaylist({ url, name, guideUrl: guide_url });
+    return text(`Added playlist ${p.name}: ${p.entries} live channels${p.skipped ? `, ${p.skipped} other entries skipped` : ''}.`);
+  });
+
+  server.registerTool('basiccable_add_live_channels', {
+    title: 'Add live channels',
+    description: 'Turn channels of an M3U playlist into Basic Cable channels. Names must match those shown by basiccable_browse_playlists.',
+    inputSchema: z.object({ playlist: z.union([z.string(), z.number()]), channels: z.array(z.string()).min(1).max(200) }),
+    annotations: WRITE,
+  }, async ({ playlist, channels }) => {
+    const p = playlistByRef(playlist);
+    const keys = [];
+    const problems = [];
+    for (const name of channels) {
+      const e = browsePlaylist(p.id, { q: name, limit: 500 }).entries.find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
+      if (!e) problems.push(`${name}: not in the playlist`);
+      else if (e.channel) problems.push(`${name}: already channel ${e.channel}`);
+      else keys.push(e.key);
+    }
+    const created = keys.length ? await ops.addPlaylistChannels(p.id, keys) : [];
+    return text([...created.map((c) => `+ channel ${c.number} · ${c.name}`), ...problems.map((x) => `- ${x}`)].join('\n'));
+  });
+
   // ---- playback
 
   server.registerTool('basiccable_skip_current', {
@@ -714,6 +775,7 @@ function registerTools(server) {
     const at = Math.max(Date.now(), publishedEdge(c.id) ?? 0);
     const cur = store.epgAt(c.id, at) || store.epgAt(c.id, Date.now());
     if (!cur) throw new Error(`Nothing is on ${c.name} right now.`);
+    if (!isFileItem(cur)) throw new Error(`${c.name} is live; there is nothing to skip.`);
     await replaceItem(c.id, cur.id, { now: Math.min(at, cur.end - 1000) });
     const now = store.epgAt(c.id, at);
     const live = interruptRunner(c.id);

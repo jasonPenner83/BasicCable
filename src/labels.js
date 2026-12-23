@@ -2,6 +2,9 @@
 
 import { store } from './db.js';
 
+/** Whether a guide item is a file from an addon: something to skip, start over or pick a stream for. */
+export const isFileItem = (item) => item?.type !== 'utility' && item?.type !== 'live';
+
 const DAY = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /** "1,2,3,4,5" -> "Weekdays"; "6,7" -> "Weekends"; all -> "Daily"; else "Mon, Wed". */

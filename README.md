@@ -14,7 +14,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **Time slots**: weekly blocks like "Weeknights 8:00 PM: Modern Family" or "Weekends 10 PM–1 AM: `Batman*` movies".
 - **Wildcards**: `Star Trek*` adds The Next Generation, Voyager, Deep Space Nine, Discovery and the rest. Untick any match you don't want. New matching titles are added daily.
 - **Subtitles**: English text subtitles become a selectable track, and image subtitles (Blu-ray PGS) are burned in. See [Subtitles](#subtitles).
-- **Resolution per channel**: each channel has a target resolution and falls back to the nearest lower one, or the nearest higher one if you prefer. Only cached, direct debrid links are used. CAM, telesync and TVSYNC releases are skipped, and so are Dolby Vision-only files (optional) and anything matching the channel's skip words.
+- **Resolution per channel**: each channel has a target resolution and falls back to the nearest lower one, or the nearest higher one if you prefer. Only cached, direct debrid links are used. CAM, telesync and TVSYNC releases are skipped, AV1 files are too (they would play without a picture), and so are Dolby Vision-only files (optional) and anything matching the channel's skip words.
 - **Wrong-show filtering**: addons sometimes return a similarly named show's files, such as *Star Wars: The Clone Wars* episodes for the 2003 *Star Wars: Clone Wars*. Basic Cable reads the title from each file name and drops releases that name a different show or movie it plays. Shows that share a name (*Doctor Who* 2005 and 2023) are told apart by the year in the release name. Releases it can't read, or that name something it doesn't play, are kept.
 - **Preferred and blocked words**: a release with a preferred word in its name wins over everything else, resolution included. The default is `Superfan`, so The Office plays its extended episodes when an addon has them. Blocked words rule a release out on every channel; the defaults are `YIFY` and `YTS`, whose small re-encodes look soft on a big screen.
 - **HDR**: *Prefer HDR* picks HDR10, HDR10+ or HLG over SDR, and *Prefer HDR10* puts HDR10/HDR10+ first. Neither one gives up resolution for HDR. With *Avoid Dolby Vision-only releases* ticked, a Dolby Vision file without an HDR10 layer doesn't count as HDR.
@@ -24,6 +24,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **Commercial breaks**: upload your own old commercials, bumpers and promos into bundles ("2000s Kids", "Adult Swim Bumps") and play 1–3 of them between programs. See [Commercials](#commercials).
 - **"Up next" box**: optionally, during a program's last minute, a box in the corner shows the next two programs. See [Up next box](#up-next-box).
 - **Weather, news and sports channels**: generated channels with the forecast for your zip code over classical music; the latest headlines from AP, NPR, PBS and your own RSS feeds scrolling over Bing's picture of the day, with jazz; and scorecards for your state's pro and college teams, with LIVE scores and the over-the-air channel carrying each game. See [Utility channels](#utility-channels).
+- **Live TV from M3U playlists**: add a playlist link or file, pick channels from it, and they sit in the guide beside your own channels. See [Live TV from playlists](#live-tv-from-playlists).
 - **Carries on after a restart**: a channel that was playing when the container restarted resumes with the same stream, without asking the addons again. See [Restarts](#restarts).
 - **Streams picked in advance**: about 10 minutes before a program starts, its file is chosen and checked. Tuning in then only has to start the video. See [Fast tune-in](#fast-tune-in).
 - **Backup and restore**: export channels, pools, wildcards, slots and each show's progress to one JSON file and import it elsewhere. See [Backup and restore](#backup-and-restore).
@@ -282,6 +283,16 @@ Under **More sports**, tick UFC, PFL, PGA Tour and LPGA golf, ATP and WTA tennis
 
 Scores come from ESPN's public scoreboard data, which needs no account. The first time the channel is turned on, Basic Cable looks up every team's home state, a one-time job of a few thousand small requests that takes under a minute; the list is kept in `sports/teams.json` in the data volume and rebuilt monthly. A team whose schedule ESPN files under a different id than its team list (it happens in college hockey) is found by name on recent scoreboards. Schedules are refreshed every 15 minutes, and a game's score every minute while it's on; the picture is redrawn every three minutes, and every minute while a game is on. The women's pro hockey league (PWHL) isn't in ESPN's data, so the Minnesota Frost aren't listed. The music is the jazz set from the news channel, a little louder.
 
+## Live TV from playlists
+
+The **Playlists** page turns live channels from an M3U playlist into Basic Cable channels. Add a playlist by link or as a file, search it or filter by group, tick channels and press **Add**. Each becomes an ordinary channel with its own number: it shows up in the guide, Stremio and the M3U outputs, can be [restricted](#restricted-channels), and works with the [lower-bandwidth playlists](#lower-bandwidth-playlists). A link to a single live stream (`.m3u8`) works too. Use playlists you are entitled to watch, such as an antenna tuner's, your TV provider's, or a broadcaster's own free streams.
+
+- **Guide**: programs come from the XMLTV guide the playlist names, or one you link yourself, matched by `tvg-id` and then by channel name. Hours without a program show the channel's name. The guide is loaded again every 6 hours.
+- **Refreshing**: a playlist added by link is fetched again every 12 hours, and when one of its streams keeps failing. A channel follows its entry when the link behind it changes, or when it is renamed but keeps its `tvg-id`.
+- **Playback**: the server opens each stream once, however many people watch, and reopens it when it drops. When a stream comes in several sizes, the largest one within the channel's resolution plays. H.264 and HEVC video is passed on as it is; anything else, such as an antenna's MPEG-2, is re-encoded. HLS streams start within a few seconds. Plain MPEG-TS streams take around 10, because they send video no faster than it plays.
+- **Left out**: films and episodes, DRM-protected streams, and links that aren't `http` or `https` (`udp`, `rtsp`) are skipped. Radio streams, which have no picture, don't play. Subtitles aren't passed on.
+- **Privacy**: stream links often hold a login. They stay on the server and go into a backup only when you include the settings.
+
 ## Nuvio addons and browsing
 
 Under **Settings → Nuvio addons**, enter your Nuvio self-host Backend URL (the one your Nuvio apps use) and your account's email and password. Basic Cable reads `/.well-known/nuvio`, signs in once and keeps only the session's refresh token. It then lists every addon installed on any profile (a profile that uses the main profile's addons gets those), and re-reads the lists daily or when you press **Sync now**.
@@ -432,6 +443,7 @@ If you set `ADMIN_PASSWORD`, add `--header "Authorization: Bearer <password>"` (
 | Pool & slots | `basiccable_add_to_pool`, `basiccable_remove_from_pool`, `basiccable_set_wildcard_exclusions`, `basiccable_add_slots`, `basiccable_remove_slots` |
 | Titles | `basiccable_search_titles`, `basiccable_preview_wildcard` |
 | Playback | `basiccable_skip_current`, `basiccable_check_streams`, `basiccable_rebuild_guide` |
+| Live TV playlists | `basiccable_browse_playlists`, `basiccable_add_playlist`, `basiccable_add_live_channels` |
 | Addons & settings | `basiccable_get_settings` (addon keys hidden unless asked), `basiccable_add_stream_addon`, `basiccable_remove_stream_addon`, `basiccable_test_stream_addons`, `basiccable_update_settings` |
 | Backups | `basiccable_export_backup`, `basiccable_import_backup` |
 

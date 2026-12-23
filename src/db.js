@@ -130,6 +130,45 @@ CREATE TABLE IF NOT EXISTS addons (
   error TEXT NOT NULL DEFAULT '',
   fetched_at INTEGER NOT NULL DEFAULT 0
 );
+-- M3U playlists (see playlists.js) and the live channels they list. Channels name an entry in options.live.
+CREATE TABLE IF NOT EXISTS playlists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',            -- '' for one added as a file, whose text is in body
+  body TEXT NOT NULL DEFAULT '',
+  guide_url TEXT NOT NULL DEFAULT '',      -- the user's own XMLTV link, before the one the playlist names
+  own_guide_url TEXT NOT NULL DEFAULT '',
+  skipped INTEGER NOT NULL DEFAULT 0,
+  fetched_at INTEGER NOT NULL DEFAULT 0,
+  tried_at INTEGER NOT NULL DEFAULT 0,     -- the last refresh that failed
+  error TEXT NOT NULL DEFAULT '',
+  guide_at INTEGER NOT NULL DEFAULT 0,
+  guide_error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS playlist_entries (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  pos INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  logo TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '',
+  tvg_id TEXT NOT NULL DEFAULT '',
+  headers TEXT NOT NULL DEFAULT '{}',
+  missing INTEGER NOT NULL DEFAULT 0,      -- gone from the playlist, kept because a channel plays it
+  PRIMARY KEY (playlist_id, key)
+);
+CREATE TABLE IF NOT EXISTS playlist_programmes (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  start INTEGER NOT NULL,
+  end INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS playlist_programmes_key ON playlist_programmes(playlist_id, key, start);
 CREATE TABLE IF NOT EXISTS meta_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
 -- Music for the generated channels (weather, news...): bundled downloads and the user's own files, per set.
 CREATE TABLE IF NOT EXISTS music_tracks (
@@ -169,7 +208,7 @@ CREATE TABLE IF NOT EXISTS playout_state (
 );
 `;
 
-const JSON_COLS = new Set(['options', 'content', 'cursor_prev', 'profiles', 'manifest']);
+const JSON_COLS = new Set(['options', 'content', 'cursor_prev', 'profiles', 'manifest', 'headers']);
 
 function hydrate(row) {
   if (!row) return row;
