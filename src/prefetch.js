@@ -51,6 +51,11 @@ export async function pickPlayable(candidates, item, channel, probeFn = probe) {
       forgetStream(item, channel, cand.url);
       continue;
     }
+    if (info.video?.codec_name === 'av1') {
+      log.info(`channel ${channel.number}: stream is AV1, which would play without a picture, trying next (${cand.label.slice(0, 80)})`);
+      forgetStream(item, channel, cand.url);
+      continue;
+    }
     const prepared = { at: Date.now(), cand, info };
     // Only a track tagged English counts: an unlabelled one in, say, a Russian release is likely Russian.
     const plan = subs !== 'off' && subtitlePlan(info.subtitles, subs);

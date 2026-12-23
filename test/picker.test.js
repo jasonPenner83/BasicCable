@@ -195,3 +195,9 @@ test('findStreams drops releases that name another title the server plays', asyn
     store.deleteChannel(ch.id);
   }
 });
+
+test('releases labelled AV1 are not used', () => {
+  const s = (title) => ({ name: '1080p', title, url: `http://x/${encodeURIComponent(title)}` });
+  const names = ['Show S01E01 1080p AV1 Opus-GRP', 'Show.S01E01.1080p.WEB.AV01.mkv', 'Show S01E01 1080p x265 [GRAV1TY]'];
+  assert.deepEqual(rankStreams(names.map(s), { resolution: 1080, options: {} }).map((c) => c.stream.title), [names[2]]);
+});
