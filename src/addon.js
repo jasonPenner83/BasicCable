@@ -9,7 +9,8 @@ import { countSent } from './stats.js';
 import { findStreams } from './picker.js';
 import { preparedFor } from './prefetch.js';
 import { artUrl, artFile, ensureArt } from './art.js';
-import { lineup } from './labels.js';
+import { lineup, isFileItem } from './labels.js';
+import { liveOf, liveEntry } from './playlists.js';
 import { utilityOf, utilityText } from './utilities.js';
 import { accessOf, canWatch, channelFromRef, channelRef, checkPin, hasPin, profileFromKey } from './access.js';
 
@@ -64,6 +65,7 @@ function nowNext(channel) {
  */
 /** What a channel is about, for Stremio: its lineup, or what a generated channel shows. */
 function channelDescription(channel) {
+  if (liveOf(channel)) return ['Live TV', liveEntry(channel)?.grp].filter(Boolean).join(' · ');
   const u = utilityOf(channel);
   return u ? utilityText(u).description : lineup(channel.id);
 }
@@ -160,12 +162,12 @@ function addonRoutes(router, pre) {
     ].filter(Boolean).join('\n');
     // Only `title`: Stremio treats it as an alias of `description`, and sending both makes it reject the stream.
     const streams = [{
-      name: `Basic Cable\nLive ${channel.resolution}p`,
+      name: liveOf(channel) ? 'Basic Cable\nLive' : `Basic Cable\nLive ${channel.resolution}p`,
       title: desc,
       url: `${base}/live/${ref}/index.m3u8`,
       behaviorHints: { bingeGroup: `basiccable-${channel.id}` },
     }];
-    if (cur && cur.type !== 'utility') { // a generated channel has no file to start over
+    if (cur && isFileItem(cur)) { // generated and live channels have no file to start over
       streams.push({
         name: 'Basic Cable\nStart over',
         title: `${itemLabel(cur)} from the beginning (direct debrid link)`,
@@ -300,7 +302,7 @@ function liveRoutes(router) {
     const channel = channelFromRef(id);
     const item = channel && store.get('SELECT * FROM epg WHERE id = ? AND channel_id = ?', Number(epgId), channel.id);
     if (!item) throw new HttpError(404, 'That program is no longer in the guide');
-    if (item.type === 'utility') throw new HttpError(404, 'This channel is generated live; there is no file to start over');
+    if (!isFileItem(item)) throw new HttpError(404, 'This channel is live; there is no file to start over');
     const best = preparedFor(item, channel)?.cand || (await findStreams(item, channel))[0];
     if (!best) throw new HttpError(404, 'No cached debrid stream found');
     send(res, 302, '', { location: best.url });
@@ -349,7 +351,7 @@ function iptvRoutes(router, pre) {
         if (r.description) out.push(`    <desc>${x(r.description)}</desc>`);
         if (r.season != null) out.push(`    <episode-num system="xmltv_ns">${r.season - 1}.${r.episode - 1}.</episode-num>`);
         if (r.poster) out.push(`    <icon src="${x(r.poster)}"/>`);
-        out.push(`    <category>${r.type === 'movie' ? 'Movie' : r.type === 'utility' ? ({ 'utility:weather': 'Weather', 'utility:sports': 'Sports' }[r.meta_id] || 'News') : 'Series'}</category>`);
+        out.push(`    <category>${r.type === 'movie' ? 'Movie' : r.type === 'live' ? 'Live' : r.type === 'utility' ? ({ 'utility:weather': 'Weather', 'utility:sports': 'Sports' }[r.meta_id] || 'News') : 'Series'}</category>`);
         out.push('  </programme>');
       }
     }

@@ -4,6 +4,7 @@
 import { store } from './db.js';
 import { log } from './config.js';
 import { buildChannel, replaceItem, maxItemLength, itemLabel } from './scheduler.js';
+import { isFileItem } from './labels.js';
 import { interruptRunner, publishedEdge } from './playout.js';
 
 /**
@@ -16,6 +17,7 @@ export async function repairGuide({ now = Date.now() } = {}) {
   for (const channel of store.listChannels()) {
     const rows = store.all('SELECT * FROM epg WHERE channel_id = ? AND end > ? ORDER BY start', channel.id, now);
     let rebuild = false;
+    if (rows.some((r) => !isFileItem(r))) continue; // their guide isn't made from titles
     for (const r of rows) {
       const max = await maxItemLength(r, channel);
       if (r.end - r.start <= max + 60000) continue;

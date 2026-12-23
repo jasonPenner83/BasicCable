@@ -280,7 +280,7 @@ async function tick() {
     const lead = Number(store.getSettings().prefetchMinutes ?? 10) * 60000;
     if (lead <= 0) return;
     const now = Date.now();
-    for (const channel of store.listChannels().filter((c) => c.enabled && !c.options?.utility)) {
+    for (const channel of store.listChannels().filter((c) => c.enabled && !c.options?.utility && !c.options?.live)) {
       // Upcoming programs only. What's on air is the runner's business: re-checking it here once cut a movie off
       // mid-broadcast when its prepared stream expired and the re-check hit an addon hiccup.
       const items = store.all('SELECT * FROM epg WHERE channel_id = ? AND start > ? AND start <= ? ORDER BY start', channel.id, now, now + lead);

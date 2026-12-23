@@ -187,6 +187,7 @@ input.pw { background: var(--bg); border: 1px solid var(--line); border-radius: 
 .addon-row.status-unused { opacity: .75; }
 .access-box { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
 .access-details { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.access-details[hidden] { display: none; }
 
 /* stats page */
 .stat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -201,3 +202,10 @@ input.pw { background: var(--bg); border: 1px solid var(--line); border-radius: 
 .chart .ymax { position: absolute; top: 2px; left: 0; color: var(--muted); font-size: 11px; }
 .stats td { font-variant-numeric: tabular-nums; vertical-align: top; }
 .stats .muted { font-size: 12px; }
+
+/* playlists page */
+.live-list { display: flex; flex-direction: column; margin: 12px 0; max-height: 62vh; overflow: auto; }
+.live-row { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.live-row:hover { background: var(--panel-2); }
+.live-row img, .live-row .ph { width: 48px; height: 28px; object-fit: contain; flex: none; }
+.live-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
