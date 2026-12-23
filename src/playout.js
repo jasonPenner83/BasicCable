@@ -462,7 +462,7 @@ export class ChannelRunner extends Timeline {
     if (!saved || saved.video_id !== item.video_id || Date.now() - saved.updated_at > STATE_MAX_AGE_MS) return false;
     let stream;
     try { stream = JSON.parse(saved.stream); } catch { return false; }
-    if (!stream?.cand?.url || !stream.info || stream.info.video?.codec_name === 'av1') return false;
+    if (!stream?.cand?.url || !stream.info) return false;
     seedPrepared(item, channel, stream);
     if (saved.transcode) longGop.set(stream.cand.url, Date.now());
     log.info(`channel ${channel.number}: ${itemLabel(item)} was playing before the restart (at ${Math.round(saved.position)}s, ${Math.round((Date.now() - saved.updated_at) / 1000)}s ago); using the same stream`);
