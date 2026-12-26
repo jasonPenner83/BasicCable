@@ -16,6 +16,7 @@ import { Rendition } from './rendition.js';
 import { liveOf, liveEntry, refreshPlaylist } from './playlists.js';
 import { probeLive, forgetProbe, needsEncoding, liveArgs } from './livetv.js';
 import { checkFit, isStretched, copyFitArgs, fitScale } from './fitting.js';
+import { pickSettings } from './picker.js';
 import { isFileItem } from './labels.js';
 
 // Read-ahead: ffmpeg reads up to READ_AHEAD_SECONDS ahead of real time, but each segment only appears in the
@@ -476,6 +477,8 @@ export class ChannelRunner extends Timeline {
     let stream;
     try { stream = JSON.parse(saved.stream); } catch { return false; }
     if (!stream?.cand?.url || !stream.info) return false;
+    // Picked under other settings (a new resolution, another word to skip): pick again.
+    if (stream.cand.picked !== pickSettings(channel)) return false;
     seedPrepared(item, channel, stream);
     if (saved.transcode) longGop.set(stream.cand.url, Date.now());
     log.info(`channel ${channel.number}: ${itemLabel(item)} was playing before the restart (at ${Math.round(saved.position)}s, ${Math.round((Date.now() - saved.updated_at) / 1000)}s ago); using the same stream`);
