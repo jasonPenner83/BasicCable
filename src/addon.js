@@ -9,6 +9,7 @@ import { countSent } from './stats.js';
 import { findStreams } from './picker.js';
 import { preparedFor } from './prefetch.js';
 import { artUrl, artFile, ensureArt } from './art.js';
+import { logoFile, logoUrl } from './logos.js';
 import { lineup, isFileItem } from './labels.js';
 import { liveOf, liveEntry } from './playlists.js';
 import { utilityOf, utilityText } from './utilities.js';
@@ -72,12 +73,13 @@ function channelDescription(channel) {
 
 function channelMeta(channel, req, full = false) {
   const art = artUrl(baseUrl(req), channel);
+  const logo = logoUrl(baseUrl(req), channel);
   const meta = {
     id: PREFIX + channelRef(channel),
     type: 'tv',
     name: `${channel.number} · ${channel.name}`,
-    poster: channel.logo || art,
-    posterShape: channel.logo ? 'square' : 'landscape',
+    poster: logo || art,
+    posterShape: logo ? 'square' : 'landscape',
     background: art,
     description: channelDescription(channel),
     genres: ['Basic Cable'],
@@ -88,7 +90,7 @@ function channelMeta(channel, req, full = false) {
   if (full) {
     const cur = store.epgAt(channel.id, Date.now());
     meta.background = cur?.background || cur?.poster || art;
-    if (channel.logo) meta.logo = channel.logo;
+    if (logo) meta.logo = logo;
     meta.releaseInfo = 'Live TV';
   }
   return meta;
@@ -325,7 +327,7 @@ function iptvRoutes(router, pre) {
     const epgUrl = `${base}${params.pkey ? `/p/${params.pkey}` : ''}/epg.xml${ctx.pin ? `?pin=${encodeURIComponent(q)}` : ''}`;
     const lines = [`#EXTM3U x-tvg-url="${epgUrl}"`];
     for (const c of visibleChannels(ctx)) {
-      const logo = c.logo || artUrl(base, c);
+      const logo = logoUrl(base, c) || artUrl(base, c);
       lines.push(`#EXTINF:-1 tvg-id="basiccable.${c.id}" tvg-chno="${c.number}" tvg-name="${c.name}" tvg-logo="${logo}" group-title="Basic Cable${label && ` ${label}`}",${c.name}`);
       lines.push(`${base}/live/${channelRef(c)}/${label && `${label}/`}index.m3u8`);
     }
@@ -340,7 +342,7 @@ function iptvRoutes(router, pre) {
     const out = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="Basic Cable">'];
     const channels = visibleChannels(ctx);
     for (const c of channels) {
-      out.push(`  <channel id="basiccable.${c.id}"><display-name>${x(c.name)}</display-name><display-name>${c.number}</display-name><icon src="${x(c.logo || artUrl(base, c))}"/></channel>`);
+      out.push(`  <channel id="basiccable.${c.id}"><display-name>${x(c.name)}</display-name><display-name>${c.number}</display-name><icon src="${x(logoUrl(base, c) || artUrl(base, c))}"/></channel>`);
     }
     const now = Date.now();
     for (const c of channels) {
@@ -373,6 +375,14 @@ function artRoutes(router) {
     res.writeHead(200, { 'content-type': 'image/png', 'content-length': stat.size, 'cache-control': 'public, max-age=31536000, immutable', 'access-control-allow-origin': '*' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(path).pipe(res);
+  });
+  // Logos kept on this server (see logos.js). Open like the art, as players can't send the admin password.
+  router.get('/logos/:file', (req, res, { file }) => {
+    const l = logoFile(file);
+    if (!l) throw new HttpError(404, 'No such logo');
+    res.writeHead(200, { 'content-type': l.type, 'content-length': l.size, 'cache-control': 'public, max-age=86400', 'access-control-allow-origin': '*' });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(l.file).pipe(res);
   });
   // Older playlists linked an SVG logo; send them to the art.
   router.get('/logo/:id.svg', (req, res, { id }) => {
