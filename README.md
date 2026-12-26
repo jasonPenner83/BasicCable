@@ -22,6 +22,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **Two-part episodes together**: optionally, multi-part stories air back to back and in order, even on channels with shuffled or random episodes. See [Two-part episodes](#two-part-episodes).
 - **A guide that learns**: programs are planned with the real lengths of their files once they've been played, and a file holding two episodes (`S07E25E26`) airs once as both. See [Scheduling details](#scheduling-details).
 - **Commercial breaks**: upload your own old commercials, bumpers and promos into bundles ("2000s Kids", "Adult Swim Bumps") and play 1–3 of them between programs. See [Commercials](#commercials).
+- **Screen fitting**: optionally, 4:3 shows that were stretched to widescreen get their real shape back. See [Screen fitting](#screen-fitting).
 - **"Up next" box**: optionally, during a program's last minute, a box in the corner shows the next two programs. See [Up next box](#up-next-box).
 - **Weather, news and sports channels**: generated channels with the forecast for your zip code over classical music; the latest headlines from AP, NPR, PBS and your own RSS feeds scrolling over Bing's picture of the day, with jazz; and scorecards for your state's pro and college teams, with LIVE scores and the over-the-air channel carrying each game. See [Utility channels](#utility-channels).
 - **Live TV from M3U playlists**: add a playlist link or file, pick channels from it, and they sit in the guide beside your own channels. See [Live TV from playlists](#live-tv-from-playlists).
@@ -242,6 +243,18 @@ The box is drawn into the video, and every player shows it. The trade-offs:
 - HDR programs get no box, since re-encoding them would flatten their colours.
 - The box shows the guide as it is when the last minute starts. Programs that are already being re-encoded (burned-in subtitles, sparse keyframes) get the box without the extra hand-over.
 
+## Screen fitting
+
+Some releases of 4:3 shows, many fan-made 4K upscales among them, have the picture stretched to fill a widescreen frame. The file claims to be normal 16:9, so the player can't correct it. Set **Screen fitting** to *Fix stretched 4:3 shows* on a channel where every show is 4:3, and Basic Cable looks at a few frames of each widescreen file before playing it:
+
+- The picture reaches both sides: it is stretched, and is shown as 4:3 again.
+- There are black bars at the sides (most Blu-ray copies): it is right already and left alone.
+- It can't tell (very dark scenes, or the file wouldn't read): left alone.
+
+Don't use it on a channel that also has widescreen shows, because those would be squeezed.
+
+H.264 and HEVC video isn't re-encoded for this: the stream is marked with the right shape, and the player does the rest. A player that ignores the mark still shows it stretched; the [lower-bandwidth playlists](#lower-bandwidth-playlists) and anything else that is re-encoded have real 4:3 pixels and work everywhere. Live channels from playlists don't have this option.
+
 ## Utility channels
 
 The **Utilities** page has channels Basic Cable generates itself. They use no files and no stream addons; turn one on and it appears in the guide, in Stremio and in the M3U playlist like any other channel, with the channel number you pick (or the next free one).
@@ -317,7 +330,7 @@ Tick **Restricted channel** in a channel's settings, then choose who may watch i
 
 ## Restarts
 
-Each running channel saves where it is every 15 seconds: the program, the position and the stream it picked. When the container restarts while people are watching, the channel resumes with that same stream at the live position, without asking the addons or checking the file again, so the picture is back in a few seconds. A channel nobody was watching doesn't resume. Saved positions older than six hours are ignored, since debrid links expire.
+Each running channel saves where it is every 15 seconds: the program, the position and the stream it picked. When the container restarts while people are watching, the channel resumes with that same stream at the live position, without asking the addons or checking the file again, so the picture is back in a few seconds. A channel nobody was watching doesn't resume. Saved positions older than six hours are ignored, since debrid links expire. If you've changed the channel's resolution, skipped words or anything else that decides which file wins, it picks again.
 
 ## Backup and restore
 

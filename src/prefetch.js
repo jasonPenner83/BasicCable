@@ -3,8 +3,9 @@
 
 import { store } from './db.js';
 import { log } from './config.js';
-import { findStreams, forgetStream } from './picker.js';
+import { findStreams, forgetStream, pickSettings } from './picker.js';
 import { probe } from './probe.js';
+import { checkFit } from './fitting.js';
 import { subtitlePlan, isEnglish } from './subtitles.js';
 import { extendItem, replaceItem, retimeFrom, markUnplayable, isUnplayable, maxItemLength, itemLabel, contentMinutes } from './scheduler.js';
 import { breakAllowance } from './commercials.js';
@@ -75,8 +76,11 @@ export function prepareStream(item, channel) {
   if (fresh(hit)) return Promise.resolve(hit.failed ? null : hit);
   if (inflight.has(key)) return inflight.get(key);
   const job = (async () => {
+    const picked = pickSettings(channel);
     const prepared = await pickPlayable(await findStreams(item, channel), item, channel);
     if (prepared) {
+      prepared.cand.picked = picked; // saved along with the stream (see restoreState in playout.js)
+      await checkFit(prepared.cand, prepared.info, channel);
       ready.set(key, prepared);
       return prepared;
     }

@@ -226,6 +226,14 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   return candidates;
 }
 
+/** Every setting that decides which release wins, as text: a stream picked under different ones may be the wrong one now. */
+export function pickSettings(channel) {
+  const o = channel.options || {};
+  const s = store.getSettings();
+  return JSON.stringify([channel.resolution, channel.fallback, o.excludeKeywords || [], o.avoidDolbyVision !== false, !!o.preferHdr, !!o.preferHdr10,
+    o.subtitles || 'auto', s.preferKeywords || [], s.blockKeywords || []]);
+}
+
 /** Channel or ranking settings changed: rank again next time. */
 export function clearStreams(channelId = null) {
   for (const key of cache.keys()) if (channelId == null || key.startsWith(`${channelId}|`)) cache.delete(key);
