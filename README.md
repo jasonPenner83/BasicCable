@@ -330,7 +330,7 @@ Tick **Restricted channel** in a channel's settings, then choose who may watch i
 
 ## Restarts
 
-Each running channel saves where it is every 15 seconds: the program, the position and the stream it picked. When the container restarts while people are watching, the channel resumes with that same stream at the live position, without asking the addons or checking the file again, so the picture is back in a few seconds. A channel nobody was watching doesn't resume. Saved positions older than six hours are ignored, since debrid links expire.
+Each running channel saves where it is every 15 seconds: the program, the position and the stream it picked. When the container restarts while people are watching, the channel resumes with that same stream at the live position, without asking the addons or checking the file again, so the picture is back in a few seconds. A channel nobody was watching doesn't resume. Saved positions older than six hours are ignored, since debrid links expire. If you've changed the channel's resolution, skipped words or anything else that decides which file wins, it picks again.
 
 ## Backup and restore
 
