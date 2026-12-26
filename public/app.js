@@ -273,7 +273,7 @@ function liveChannelForm(ch) {
   const f = {
     name: h('input', { type: 'text', value: ch.name }),
     number: h('input', { type: 'number', min: 1, value: ch.number }),
-    logo: h('input', { type: 'url', value: ch.logo, placeholder: 'optional image URL' }),
+    logo: h('input', { type: 'text', value: ch.logo, placeholder: 'optional image URL, or /logos/file.png' }),
     resolution: h('select', {}, (state.info?.resolutions || [2160, 1440, 1080, 720, 576, 480]).map((r) => h('option', { value: r, selected: r === ch.resolution }, r === 2160 ? '2160p (4K)' : `${r}p`))),
     audioLanguage: h('input', { type: 'text', value: o.audioLanguage || 'eng', maxlength: 3 }),
     enabled: h('input', { type: 'checkbox', checked: !!ch.enabled }),
@@ -307,7 +307,7 @@ function channelForm(ch) {
   const f = {
     name: h('input', { type: 'text', value: c.name, placeholder: 'e.g. Sitcoms' }),
     number: h('input', { type: 'number', min: 1, value: c.number, placeholder: 'auto' }),
-    logo: h('input', { type: 'url', value: c.logo, placeholder: 'optional image URL' }),
+    logo: h('input', { type: 'text', value: c.logo, placeholder: 'optional image URL, or /logos/file.png' }),
     resolution: h('select', {}, (state.info?.resolutions || [2160, 1440, 1080, 720, 576, 480]).map((r) => h('option', { value: r, selected: r === c.resolution }, r === 2160 ? '2160p (4K)' : `${r}p`))),
     fallback: h('select', {}, h('option', { value: 'lower', selected: c.fallback !== 'higher' }, 'Next lower resolution first'), h('option', { value: 'higher', selected: c.fallback === 'higher' }, 'Next higher resolution first')),
     fill_mode: h('select', {},

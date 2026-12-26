@@ -226,7 +226,7 @@ function maskAddon(url) {
 
 // Channel settings shared by create/update/bulk tools, in plain names.
 const channelFields = {
-  logo: z.string().optional().describe('Logo image URL ("" removes it)'),
+  logo: z.string().optional().describe('Logo image URL, or /logos/<file> for an image in the data folder\'s logos/ ("" removes it)'),
   resolution: z.union([z.number(), z.string()]).optional().describe('Target resolution: 2160 (or "4k"), 1440, 1080, 720, 576, 480'),
   fallback: z.enum(['lower', 'higher']).optional().describe('If the target resolution is missing, try the next lower (default) or next higher first'),
   fill_mode: z.enum(['shuffle', 'sequential', 'random']).optional()
