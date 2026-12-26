@@ -15,6 +15,7 @@ import { Timeline, readSegments } from './timeline.js';
 import { Rendition } from './rendition.js';
 import { liveOf, liveEntry, refreshPlaylist } from './playlists.js';
 import { probeLive, forgetProbe, needsEncoding, liveArgs } from './livetv.js';
+import { checkFit, isStretched, copyFitArgs, fitScale } from './fitting.js';
 import { isFileItem } from './labels.js';
 
 // Read-ahead: ffmpeg reads up to READ_AHEAD_SECONDS ahead of real time, but each segment only appears in the
@@ -271,6 +272,8 @@ export class ChannelRunner extends Timeline {
       this.setStatus({ state: 'error', message: 'No cached debrid stream found' });
       return 'failed';
     }
+    // Normally done when the stream was prepared; not for one from before a restart or a change of settings.
+    await checkFit(prep.cand, prep.info, channel);
     const waited = Date.now() - t0;
 
     // Normally the prefetcher already sized this program's slot to its file. If it didn't get to (tuned in
@@ -296,7 +299,8 @@ export class ChannelRunner extends Timeline {
       // Each run goes by the guide as it is now: the slot may have been resized since the last one.
       item = store.get('SELECT * FROM epg WHERE id = ?', item.id) || item;
       const { cand, info } = prep;
-      if (longGop.has(cand.url)) transcode = true;
+      const stretched = isStretched(info, channel);
+      if (longGop.has(cand.url) || (stretched && !copyFitArgs(info.video))) transcode = true;
       // Normally the live position. After a mid-program drop, where it stopped (nothing gets skipped; the end is
       // trimmed instead). An item that starts early (the previous file ran short) plays from 0 and may run past
       // its slot until its scheduled end.
@@ -348,7 +352,7 @@ export class ChannelRunner extends Timeline {
       if (upNext && !upNext.split && !overlay) upNext = null; // nothing after it in the guide
       const runLimit = upNext?.split ? upNext.from : limit;
       log.info(`channel ${channel.number}: ${resumeAt != null ? 'resuming' : 'playing'} ${itemLabel(item)} from ${Math.round(startAt)}s @ ${info.video?.height || '?'}p` +
-        (transcode || overlay ? ', re-encoding video' : '') + (overlay ? `, "Up next" box${upNext.from > 0 ? ` from ${Math.round(startAt + upNext.from)}s` : ''}` : '') +
+        (transcode || overlay ? ', re-encoding video' : '') + (stretched ? ', stretched picture brought back to 4:3' : '') + (overlay ? `, "Up next" box${upNext.from > 0 ? ` from ${Math.round(startAt + upNext.from)}s` : ''}` : '') +
         (subs ? `, subtitles ${subs.delivery === 'vtt' ? 'as a track' : 'burned in'} (${subs.stream.codec_name}${subs.sdh ? ', SDH' : ''}${ownSubs ? ', own connection' : ''})` : '') +
         (attempt === 0 ? (restored && prep.restored ? ', same stream as before the restart' : waited < 200 ? ', stream was prepared ahead' : `, stream picked in ${(waited / 1000).toFixed(1)}s`) : ''));
       if (this.skipRequested) {
@@ -439,12 +443,13 @@ export class ChannelRunner extends Timeline {
     const audioIdx = pickAudio(info.audio, channel.options?.audioLanguage);
     const v = info.video || {};
     const height = Math.min(1080, v.height || 1080);
+    const stretched = isStretched(info, channel);
     const video = encoded && !copied
       // Re-encoded HDR keeps its colour tags, so renditions need those either way.
-      ? { ...v, codec_name: 'h264', pix_fmt: 'yuv420p', height, width: v.width && v.height ? Math.round((v.width * height) / v.height / 2) * 2 : undefined }
+      ? { ...v, codec_name: 'h264', pix_fmt: 'yuv420p', height, width: stretched ? Math.floor((height * 2) / 3) * 2 : v.width && v.height ? Math.round((v.width * height) / v.height / 2) * 2 : undefined }
       : info.video;
     return {
-      source: { video, bitrate: copied ? info.bitrate : null, encoded: encoded && !copied },
+      source: { video, bitrate: copied ? info.bitrate : null, encoded: encoded && !copied, stretched: stretched && copied },
       audioCodec: channel.options?.audio === 'copy' && audioIdx != null ? info.audio[audioIdx].codec_name : 'aac',
     };
   }
@@ -705,20 +710,22 @@ export class ChannelRunner extends Timeline {
     if (this.capsBurst) input.push('-readrate_initial_burst', String(Math.round(burst)));
     input.push('-i', cand.url);
     const ownSubs = subtitlesOwnInput(info, subs);
+    const stretched = isStretched(info, channel);
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input, ...(ownSubs ? input : []), '-t', limit.toFixed(2)];
     if (subs?.delivery === 'burn') {
       // Image subtitles: overlay them and re-encode, with a keyframe every 2s so segments stay on size.
       const graph = burnFilter(info.video || {}, subs.stream, subs.index);
-      args.push('-filter_complex', overlay ? graph.replace(/\[vout\]$/, `,${overlay}[vout]`) : graph, '-map', '[vout]');
+      const after = [stretched && fitScale(1080), overlay].filter(Boolean).map((f) => `,${f}`).join('');
+      args.push('-filter_complex', graph.replace(/\[vout\]$/, () => `${after}[vout]`), '-map', '[vout]');
       args.push('-c:v', 'libx264', '-preset', BURN_PRESET, '-crf', '21', '-maxrate', '10M', '-bufsize', '20M',
         '-force_key_frames', 'expr:gte(t,n_forced*2)', '-sc_threshold', '0');
     } else if (transcode || overlay) {
       // Files that won't remux (or to draw the "Up next" box): plain H.264, at most 1080p.
-      args.push('-map', '0:v:0', '-vf', `scale=-2:'min(1080,ih)',format=yuv420p${overlay ? `,${overlay}` : ''}`);
+      args.push('-map', '0:v:0', '-vf', `${stretched ? fitScale(1080) : "scale=-2:'min(1080,ih)'"},format=yuv420p${overlay ? `,${overlay}` : ''}`);
       args.push('-c:v', 'libx264', '-preset', BURN_PRESET, '-crf', '21', '-maxrate', '10M', '-bufsize', '20M',
         '-force_key_frames', 'expr:gte(t,n_forced*2)', '-sc_threshold', '0');
     } else {
-      args.push('-map', '0:v:0', '-c:v', 'copy');
+      args.push('-map', '0:v:0', '-c:v', 'copy', ...(stretched ? copyFitArgs(info.video) : []));
     }
     if (audioIdx != null) args.push('-map', `0:a:${audioIdx}`);
     if (audioIdx != null) {
