@@ -44,9 +44,25 @@ test('rankStreams picks the exact target when available', () => {
   assert.match(ranked[0].label, /BluRay/);
 });
 
-test('rankStreams falls back upwards when asked', () => {
-  const ranked = rankStreams(streams, { resolution: 1080, fallback: 'higher', options: {} });
-  assert.equal(ranked[0].resolution, 2160);
+test('rankStreams falls back upwards when asked, among releases a Chromecast can play', () => {
+  const ranked = rankStreams([...streams, s('[RD+] Torrentio\n1080p', 'Show 1080p x265')], { resolution: 720, fallback: 'higher', options: {} });
+  assert.deepEqual(ranked.map((r) => r.resolution), [720, 480, 1080, 2160]);
+  const up = rankStreams([s('[RD+] T\n1080p', 'Show 1080p WEB-DL'), s('[RD+] T\n480p', 'Show 480p')], { resolution: 720, fallback: 'higher', options: {} });
+  assert.equal(up[0].resolution, 1080);
+});
+
+test('H.264 up to 1080p goes ahead of HEVC, AV1, 10-bit, HDR and 4K, which are still used when alone', () => {
+  const list = [
+    s('[RD+] T\n2160p', 'Show 2160p WEB-DL'),
+    s('[RD+] T\n1080p', 'Show 1080p BluRay x265 10bit'),
+    s('[RD+] T\n1080p', 'Show 1080p WEB-DL AV1'),
+    s('[RD+] T\n1080p', 'Show 1080p HDR'),
+    s('[RD+] T\n720p', 'Show 720p BluRay x264'),
+  ];
+  assert.match(rankStreams(list, { resolution: 2160, options: {} })[0].label, /720p BluRay x264/);
+  assert.match(rankStreams(list, { resolution: 1080, options: {} })[0].label, /720p BluRay x264/);
+  assert.equal(rankStreams(list.slice(0, 1), { resolution: 1080, options: {} })[0].resolution, 2160, 'nothing else: 4K it is');
+  assert.match(rankStreams(list, { resolution: 1080, options: { preferHdr: true } })[0].label, /HDR/, 'a channel that asks for HDR gets it');
 });
 
 test('rankStreams deprioritises Dolby Vision and honours excluded keywords', () => {

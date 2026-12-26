@@ -13,6 +13,8 @@ const DOLBY_VISION = /\b(dv|dovi|dolby[ .-]?vision)\b/i;
 // HDR10 and HDR10+ (a plain "HDR" tag is HDR10 in practice, and so is a Dolby Vision file with an HDR10 base layer).
 const HDR10 = /\bhdr(?:10(?:\+|plus)?)?(?![a-z0-9])/i;
 const HLG = /\bhlg\b/i;
+// Codecs a 1st to 3rd generation Chromecast (and many older TVs) can't decode: they only play 8-bit H.264.
+const NOT_H264 = /\b(hevc|[xh][ .]?265|av1|vp9|10[ .-]?bit)\b/i;
 // Theatre recordings and TV-synced audio: never worth airing.
 const JUNK = /\b(cam|camrip|cam[ .-]rip|hdcam|hqcam|telesync|hdts|tsrip|hdtc|telecine|screener|dvdscr|pdvd|predvd|tv[ .-]?sync)\b/i;
 const JUNK_CASED = /\b(TS|TC|SCR)\b/;
@@ -81,10 +83,21 @@ function hdrRank(hdr, opts, avoidDV) {
 }
 
 /**
+ * 1 for a release an older Chromecast can't play as it is: labelled HEVC, AV1 or 10-bit, HDR, or above 1080p.
+ * Such releases go after the ones it can play (unless the channel asks for HDR), so channels cast without any
+ * re-encoding. They are still used when nothing else is offered. Unlabelled files count as playable.
+ */
+export function castRank(text, resolution, hdr, opts = {}) {
+  if (opts.preferHdr || opts.preferHdr10) return 0;
+  return NOT_H264.test(text) || hdr || (resolution && resolution > 1080) ? 1 : 0;
+}
+
+/**
  * Rank playable debrid streams for a channel. Returns candidates best-first.
  * `prefer` lists words (e.g. "Superfan") that put a release ahead of everything else, resolution included;
  * among preferred releases the usual resolution rules still apply. `block` lists release words (e.g. "YIFY")
  * that are never used, on any channel. HDR preferences only reorder releases of the same resolution.
+ * After preferred words, releases a Chromecast can play come first (castRank), then the resolution rules.
  */
 export function rankStreams(streams, channel, prefer = [], block = []) {
   const order = resolutionOrder(channel.resolution || 1080, channel.fallback);
@@ -119,7 +132,7 @@ export function rankStreams(streams, channel, prefer = [], block = []) {
       addon: s._addon,
       preferred: isPreferred,
       hdr,
-      score: [isPreferred ? 0 : 1, rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
+      score: [isPreferred ? 0 : 1, castRank(text, resolution, hdr, opts), rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
     });
   });
   out.sort((a, b) => {
