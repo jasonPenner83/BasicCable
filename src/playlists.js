@@ -432,7 +432,7 @@ export function liveRows(channel, from, to, zone) {
   const rows = [];
   const push = (start, end, p) => rows.push({
     ...base, start, end, video_id: `live:${channel.id}:${start}`,
-    title: p?.title || channel.name, episode_title: p ? p.subtitle : 'Live', poster: p?.icon || channel.logo || entry?.logo || '', description: p?.description || '',
+    title: p?.title || channel.name, episode_title: p ? p.subtitle : 'Live', poster: p?.icon || (channel.logo?.startsWith('/') ? '' : channel.logo) || entry?.logo || '', description: p?.description || '',
   });
   let t = from;
   const gap = (until) => {

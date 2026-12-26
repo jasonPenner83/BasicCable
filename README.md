@@ -117,7 +117,7 @@ The desktop, Android and Android TV apps accept plain `http://` LAN addresses. *
 ## Security
 
 - Set `ADMIN_PASSWORD`. Without it, anyone who can reach the port can change channels and settings and read your stream addon URLs, which usually contain your debrid key. Basic Cable logs a warning at startup when it listens on all interfaces with no password.
-- Some endpoints are always open, because Stremio and IPTV apps can't log in: the addon (`/manifest.json`, `/catalog`, `/meta`, `/stream`), the live streams (`/live`), `/direct`, `/playlist.m3u`, `/epg.xml` and channel art. Anyone who can reach them can watch your channels, using your debrid account.
+- Some endpoints are always open, because Stremio and IPTV apps can't log in: the addon (`/manifest.json`, `/catalog`, `/meta`, `/stream`), the live streams (`/live`), `/direct`, `/playlist.m3u`, `/epg.xml`, channel art and logos. Anyone who can reach them can watch your channels, using your debrid account.
 - After 10 wrong passwords in 15 minutes, an IP address is refused for 15 minutes, right password or not. Behind a reverse proxy, set `TRUST_PROXY=1` so this applies per viewer and not to the proxy as a whole.
 - The web UI's API and the MCP server refuse browser requests from pages Basic Cable didn't serve. Another website open in a browser on your network can't read or change anything. If a reverse proxy rewrites the `Host` header, set **Public URL** (or `BASE_URL`), or set `TRUST_PROXY=1` to use `X-Forwarded-Host`.
 - Without a password, the web UI's API also only answers when you reach it by IP address, a single-word host name, a home-network name (`.lan`, `.local`, `.home.arpa`, `.internal`...) or the Public URL / `BASE_URL`. If you use another domain name on your network, set `BASE_URL` to it, or set a password.
@@ -295,6 +295,12 @@ Under **More sports**, tick UFC, PFL, PGA Tour and LPGA golf, ATP and WTA tennis
 **Over-the-air channels** tells the channel which number each network is on where you live, one per line (`FOX = 9`), using the network names ESPN gives (ABC, CBS, FOX, NBC, CW, ION, or a station's call sign like KSTC). ESPN doesn't know channel numbers, so this list is yours to fill in; for Minnesota it starts with the Twin Cities stations. A live game on a network that isn't listed shows its network instead ("On ESPN").
 
 Scores come from ESPN's public scoreboard data, which needs no account. The first time the channel is turned on, Basic Cable looks up every team's home state, a one-time job of a few thousand small requests that takes under a minute; the list is kept in `sports/teams.json` in the data volume and rebuilt monthly. A team whose schedule ESPN files under a different id than its team list (it happens in college hockey) is found by name on recent scoreboards. Schedules are refreshed every 15 minutes, and a game's score every minute while it's on; the picture is redrawn every three minutes, and every minute while a game is on. The women's pro hockey league (PWHL) isn't in ESPN's data, so the Minnesota Frost aren't listed. The music is the jazz set from the news channel, a little louder.
+
+## Channel logos
+
+Every channel gets generated art with its number and name. To use your own picture, set **Logo** on the channel to an image URL, or keep the image on this server: put a PNG, JPEG or WebP file in the `logos` folder of the data volume and set **Logo** to `/logos/<file>`. Each app then gets the link on the address it uses for Basic Cable, so the logo loads at home and over a VPN. Letters, digits, `-`, `_` and `.` are allowed in file names. After replacing a picture, give it a new name, because apps keep the old one for a day or longer.
+
+A channel with a logo has a square tile in Stremio instead of the wide art. The images can be opened without the admin password.
 
 ## Live TV from playlists
 
