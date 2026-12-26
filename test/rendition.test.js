@@ -29,7 +29,7 @@ test('resolutions are read from URLs with or without the p', () => {
 
 test('a program is scaled down and capped, or passed on when it is already small enough', () => {
   const arg = (args, name) => args[args.indexOf(name) + 1];
-  const file = (width, height, mbps, extra = {}) => ({ video: { width, height, ...extra }, bitrate: mbps * 1e6 });
+  const file = (width, height, mbps, extra = {}) => ({ video: { codec_name: 'h264', pix_fmt: 'yuv420p', width, height, ...extra }, bitrate: mbps * 1e6 });
   const big = encodeArgs(720, file(1920, 1080, 12));
   assert.equal(arg(big, '-c:v'), 'libx264');
   assert.equal(arg(big, '-maxrate'), '2800k');
@@ -39,6 +39,11 @@ test('a program is scaled down and capped, or passed on when it is already small
   assert.equal(arg(encodeArgs(1080, file(1920, 1080, 12)), '-c:v'), 'libx264', 'right size, too many bits');
   assert.equal(arg(encodeArgs(1080, file(1920, 800, 3), { forceEncode: true }), '-c:v'), 'libx264');
   assert.equal(arg(encodeArgs(720, null), '-c:v'), 'libx264', 'nothing known about the source');
+  assert.equal(arg(encodeArgs(1080, file(1920, 800, 3, { codec_name: 'hevc' })), '-c:v'), 'libx264', 'HEVC is never passed on');
+  assert.equal(arg(encodeArgs(1080, file(1920, 800, 3, { pix_fmt: 'yuv420p10le' })), '-c:v'), 'libx264', '10-bit is never passed on');
+  const reencoded = { video: { codec_name: 'h264', pix_fmt: 'yuv420p', width: 1872, height: 1040 }, bitrate: null, encoded: true };
+  assert.equal(arg(encodeArgs(1080, reencoded), '-c:v'), 'copy', 'the channel already re-encoded it: no second encode');
+  assert.equal(arg(encodeArgs(720, reencoded), '-c:v'), 'libx264', 'too big for 720p');
   const hdr = file(3840, 2160, 20, { color_transfer: 'smpte2084' });
   assert.match(arg(encodeArgs(1080, hdr), '-vf'), /tonemap/);
   assert.doesNotMatch(arg(encodeArgs(1080, hdr, { tonemap: false }), '-vf'), /tonemap/);

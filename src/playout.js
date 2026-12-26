@@ -365,7 +365,7 @@ export class ChannelRunner extends Timeline {
       let produced;
       try {
         produced = await this.runFfmpeg(this.mainArgs(cand, info, channel, startAt, runLimit, subs, { transcode, burst, overlay }),
-          { vtt: subs?.delivery === 'vtt', maxSegment: copying ? LONG_SEGMENT_SECONDS : 0, ...this.describeOutput(info, channel, copying || (hdr && !transcode && !overlay && subs?.delivery !== 'burn')),
+          { vtt: subs?.delivery === 'vtt', maxSegment: copying ? LONG_SEGMENT_SECONDS : 0, ...this.describeOutput(info, channel, copying || (hdr && !transcode && !overlay && subs?.delivery !== 'burn'), subs?.delivery !== 'burn'),
             mode: `${copying ? 'copying' : 're-encoding'} the video${subs?.delivery === 'vtt' ? `, subtitles ${ownSubs ? 'on their own connection' : 'in the same read'}` : ''}` });
       } finally {
         clearInterval(saver);
@@ -431,12 +431,20 @@ export class ChannelRunner extends Timeline {
     return 'failed';
   }
 
-  /** What a program's segments contain, for the renditions made from them. */
-  describeOutput(info, channel, copied) {
+  /**
+   * What a program's segments contain, for the renditions made from them. `encoded`: the channel re-encoded the
+   * video to plain H.264 of at most 1080p (mainArgs, liveArgs), which a rendition that size can pass on as it is.
+   */
+  describeOutput(info, channel, copied, encoded = false) {
     const audioIdx = pickAudio(info.audio, channel.options?.audioLanguage);
-    return {
+    const v = info.video || {};
+    const height = Math.min(1080, v.height || 1080);
+    const video = encoded && !copied
       // Re-encoded HDR keeps its colour tags, so renditions need those either way.
-      source: { video: info.video, bitrate: copied ? info.bitrate : null },
+      ? { ...v, codec_name: 'h264', pix_fmt: 'yuv420p', height, width: v.width && v.height ? Math.round((v.width * height) / v.height / 2) * 2 : undefined }
+      : info.video;
+    return {
+      source: { video, bitrate: copied ? info.bitrate : null, encoded: encoded && !copied },
       audioCodec: channel.options?.audio === 'copy' && audioIdx != null ? info.audio[audioIdx].codec_name : 'aac',
     };
   }
@@ -462,7 +470,7 @@ export class ChannelRunner extends Timeline {
     if (!saved || saved.video_id !== item.video_id || Date.now() - saved.updated_at > STATE_MAX_AGE_MS) return false;
     let stream;
     try { stream = JSON.parse(saved.stream); } catch { return false; }
-    if (!stream?.cand?.url || !stream.info || stream.info.video?.codec_name === 'av1') return false;
+    if (!stream?.cand?.url || !stream.info) return false;
     seedPrepared(item, channel, stream);
     if (saved.transcode) longGop.set(stream.cand.url, Date.now());
     log.info(`channel ${channel.number}: ${itemLabel(item)} was playing before the restart (at ${Math.round(saved.position)}s, ${Math.round((Date.now() - saved.updated_at) / 1000)}s ago); using the same stream`);
@@ -506,7 +514,7 @@ export class ChannelRunner extends Timeline {
         // Every reopening can show a little again, which adds up to running behind: drop what nobody has seen.
         if (this.leadSeconds() > LIVE_MAX_LEAD_SECONDS) this.dropUnpublished();
         const args = liveArgs(entry, info, { audio, copyAudio: channel.options?.audio === 'copy', transcode: encode, burst: this.capsBurst, resuming: this.segments.length > 0, preset: BURN_PRESET });
-        const produced = await this.runFfmpeg(args, { maxSegment: encode ? 0 : LONG_SEGMENT_SECONDS, segmentSeconds: LIVE_SEGMENT_SECONDS, hangMs: LIVE_HANG_MS, ...this.describeOutput(info, channel, !encode) });
+        const produced = await this.runFfmpeg(args, { maxSegment: encode ? 0 : LONG_SEGMENT_SECONDS, segmentSeconds: LIVE_SEGMENT_SECONDS, hangMs: LIVE_HANG_MS, ...this.describeOutput(info, channel, !encode, encode) });
         if (this.stopped) return;
         if (produced.longSegment) { longGop.set(entry.url, Date.now()); continue; }
         if (produced.seconds >= LIVE_GOOD_SECONDS) { fails = 0; continue; }

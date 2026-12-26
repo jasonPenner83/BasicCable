@@ -52,8 +52,13 @@ export function encodeArgs(height, source, { tonemap = true, audioCodec = null, 
   const width = boxWidth(height);
   const v = source?.video;
   const kbps = source?.bitrate ? source.bitrate / 1000 : null;
-  // Already small enough: pass it on. Re-encoding a good 2 Mbit/s x265 file would only make it bigger and worse.
-  const fits = !forceEncode && v?.width && v.width <= width && v.height <= height && kbps && kbps <= cap + AUDIO_KBPS;
+  // Already H.264 and small enough: pass it on. Only 8-bit SDR H.264 counts, so these versions play on anything,
+  // Chromecasts included (no HEVC, AV1, 10-bit or HDR). Video the channel already re-encoded is never encoded a
+  // second time when it fits: two encodes at once are more than a small server can do in real time.
+  const h264 = v?.codec_name === 'h264' && (!v.pix_fmt || v.pix_fmt === 'yuv420p' || v.pix_fmt === 'yuvj420p') &&
+    !/^(smpte2084|arib-std-b67)$/.test(v.color_transfer || '');
+  const fits = !forceEncode && h264 && v.width && v.width <= width && v.height <= height &&
+    (source.encoded || (kbps && kbps <= cap + AUDIO_KBPS));
   // Lossless and DTS tracks (channels that keep the original audio) can be bigger than the picture.
   const audio = !audioCodec || ['aac', 'ac3', 'eac3'].includes(audioCodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`, '-ac', '2'];
   if (fits) return ['-c:v', 'copy', ...audio];
