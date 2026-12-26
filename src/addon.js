@@ -32,7 +32,16 @@ function viewer(req, params = {}) {
   return { profile, pin: pin ? checkPin(pin, clientIp(req)) === 'ok' : false };
 }
 
-const visibleChannels = (ctx) => store.listChannels().filter((c) => c.enabled && canWatch(c, ctx));
+/**
+ * The channels a viewer gets. With ctx.start they are numbered from there: the first one gets that number and the
+ * rest keep their distance from it (1, 2, 5 -> 200, 201, 204). Only the number changes; ids and links don't.
+ */
+const visibleChannels = (ctx) => {
+  const channels = store.listChannels().filter((c) => c.enabled && canWatch(c, ctx));
+  if (ctx.start == null || !channels.length) return channels;
+  const shift = ctx.start - Math.min(...channels.map((c) => c.number));
+  return channels.map((c) => ({ ...c, number: c.number + shift }));
+};
 
 function clock(ms) {
   const zone = store.getSettings().timezone;
@@ -310,17 +319,26 @@ function liveRoutes(router) {
   artRoutes(router);
 }
 
+/** viewer() for the playlist and its guide, which can also be numbered from another channel (?start=200). */
+function iptvViewer(req, params) {
+  const raw = new URL(req.url, 'http://local').searchParams.get('start');
+  if (raw && !/^[1-9]\d{0,4}$/.test(raw)) throw new HttpError(400, 'The starting channel must be a number from 1 to 99999');
+  return { ...viewer(req, params), start: raw ? Number(raw) : null };
+}
+
 function iptvRoutes(router, pre) {
   // --- IPTV-style outputs for other players (VLC, Kodi, TiviMate, Jellyfin...). A profile's own URL (or
   // ?pin=<PIN>) adds the restricted channels it may watch. ?res=720p makes every channel in the playlist 720p.
   router.get(`${pre}/playlist.m3u`, (req, res, params) => {
-    const ctx = viewer(req, params);
+    const ctx = iptvViewer(req, params);
     const base = baseUrl(req);
     const query = new URL(req.url, 'http://local').searchParams;
     const q = query.get('pin');
     const height = wantedHeight(query.get('res'));
     const label = height ? `${height}p` : '';
-    const epgUrl = `${base}${params.pkey ? `/p/${params.pkey}` : ''}/epg.xml${ctx.pin ? `?pin=${encodeURIComponent(q)}` : ''}`;
+    // The guide lists the same channels under the same numbers.
+    const guideQuery = new URLSearchParams({ ...(ctx.pin && { pin: q }), ...(ctx.start && { start: ctx.start }) });
+    const epgUrl = `${base}${params.pkey ? `/p/${params.pkey}` : ''}/epg.xml${guideQuery.size ? `?${guideQuery}` : ''}`;
     const lines = [`#EXTM3U x-tvg-url="${epgUrl}"`];
     for (const c of visibleChannels(ctx)) {
       const logo = c.logo || artUrl(base, c);
@@ -331,7 +349,7 @@ function iptvRoutes(router, pre) {
   });
 
   router.get(`${pre}/epg.xml`, (req, res, params) => {
-    const ctx = viewer(req, params);
+    const ctx = iptvViewer(req, params);
     const base = baseUrl(req);
     const x = (s) => String(s ?? '').replace(/[<>&"']/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[ch]));
     const t = (ms) => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';

@@ -381,6 +381,14 @@ The cap only covers live channel streams. **Start over** links go straight to yo
 
 Behind a reverse proxy, set `TRUST_PROXY=1`. Otherwise every viewer shares the proxy's IP and counts as one device.
 
+## Playlist channel numbers
+
+Add `?start=200` to the playlist URL to number its channels from 200 in your player, for example to keep each playlist in its own block of 100. The first channel in the playlist gets that number and the others keep their distance from it: channels 1, 2 and 5 become 200, 201 and 204. The **Connect** page has a box that adds it to the links.
+
+- It combines with `?res=` and `?pin=`, such as `/playlist.m3u?res=720p&start=300`, and works on a Nuvio profile's own playlist URL.
+- The playlist points at a guide with the same numbers. If you enter the guide URL by hand, add the same `?start=` to it. Programs are matched by channel id, so they line up either way.
+- Channel numbers in Basic Cable and in Stremio don't change. Generated channel art shows the original number.
+
 ## Lower-bandwidth playlists
 
 Add `?res=` to the playlist URL to get the same channels and guide at a smaller size:
@@ -451,6 +459,7 @@ Every change reports what each title matched, along with the closest alternative
 | `/manifest.json` | Stremio addon |
 | `/playlist.m3u` | M3U playlist for IPTV players |
 | `/playlist.m3u?res=720p` | The same channels, transcoded to 1080p, 720p, 480p or 360p |
+| `/playlist.m3u?start=200` | The same channels, [numbered from 200](#playlist-channel-numbers) (also for `/epg.xml`) |
 | `/epg.xml` | XMLTV guide |
 | `/live/<channel>/index.m3u8` | A channel's live stream |
 | `/live/<channel>/720p/index.m3u8` | The same, transcoded (`?res=720p` works here too) |

@@ -1302,10 +1302,24 @@ async function viewStats() {
 
 async function viewConnect() {
   const [i, access] = await Promise.all([api('/api/info'), api('/api/access').catch(() => ({ hasPin: false, profiles: [] }))]);
-  const copyRow = (label, value, extra) => h('div', { style: { marginBottom: '14px' } },
-    h('div', { class: 'muted', style: { fontSize: '12px', marginBottom: '4px' } }, label),
-    h('div', { class: 'copy' }, h('input', { type: 'text', value, readonly: true, onclick: (e) => e.target.select() }),
-      h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(value); toast('Copied'); } catch { toast('Select the text and copy it manually', true); } } }, 'Copy'), extra));
+  // `value` is the text, or a function that fills the box in (and again when it changes).
+  const copyRow = (label, value, extra) => {
+    const input = h('input', { type: 'text', readonly: true, 'aria-label': label, onclick: (e) => e.target.select() });
+    if (typeof value === 'function') value(input);
+    else input.value = value;
+    return h('div', { style: { marginBottom: '14px' } },
+      h('div', { class: 'muted', style: { fontSize: '12px', marginBottom: '4px' } }, label),
+      h('div', { class: 'copy' }, input,
+        h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(input.value); toast('Copied'); } catch { toast('Select the text and copy it manually', true); } } }, 'Copy'), extra));
+  };
+  // Playlist and guide links follow the starting channel as it is typed.
+  const start = h('input', { type: 'number', min: 1, max: 99999, placeholder: 'e.g. 200', oninput: () => links.forEach((show) => show()) });
+  const links = [];
+  const numbered = (url) => (input) => {
+    const show = () => { input.value = url + (start.value && start.checkValidity() ? `${url.includes('?') ? '&' : '?'}start=${start.value}` : ''); };
+    links.push(show);
+    show();
+  };
   const local = /\/\/(localhost|127\.0\.0\.1)/.test(i.manifestUrl);
   $view.replaceChildren(
     h('h1', {}, 'Connect'), h('p', { class: 'sub' }, 'Add Basic Cable to Stremio or any IPTV player.'),
@@ -1318,11 +1332,13 @@ async function viewConnect() {
       h('p', { class: 'hint' }, 'Stremio desktop, Android and Android TV accept a plain http:// LAN address. Stremio Web (web.stremio.com) requires https — put Basic Cable behind a reverse proxy with a certificate if you use it there.')),
     h('div', { class: 'panel' },
       h('h2', {}, 'IPTV players (VLC, Kodi, TiviMate, Jellyfin, Plex…)'),
-      copyRow('M3U playlist', i.m3uUrl),
-      copyRow('XMLTV guide', i.epgUrl),
+      h('div', { class: 'row', style: { marginBottom: '14px' } }, h('label', { class: 'field' }, 'Starting channel', start),
+        h('span', { class: 'hint', style: { flex: 1 } }, 'Optional. Numbers the channels from here in your player, so they get their own block: 200 makes the first channel 200. Your channel numbers here stay as they are.')),
+      copyRow('M3U playlist', numbered(i.m3uUrl)),
+      copyRow('XMLTV guide', numbered(i.epgUrl)),
       h('h3', {}, 'Lower-bandwidth playlists'),
       h('p', { class: 'hint' }, 'The same channels and guide, transcoded on this server to a smaller picture and bitrate. The server still downloads the original file, and transcoding needs CPU for each channel and resolution being watched.'),
-      i.playlistResolutions.map((r) => copyRow(`M3U playlist, ${r}`, `${i.m3uUrl}?res=${r}`)),
+      i.playlistResolutions.map((r) => copyRow(`M3U playlist, ${r}`, numbered(`${i.m3uUrl}?res=${r}`))),
       access.hasPin ? h('p', { class: 'hint' }, 'Add ?pin=<your PIN> to both URLs to include the channels the PIN unlocks.') : null),
     access.profiles.length ? h('div', { class: 'panel' },
       h('h2', {}, 'Nuvio profiles'),
@@ -1331,7 +1347,7 @@ async function viewConnect() {
       access.profiles.map((p) => h('div', {},
         h('h3', {}, p.name),
         copyRow('Addon manifest URL', p.manifestUrl),
-        copyRow('M3U playlist', p.m3uUrl)))) : '',
+        copyRow('M3U playlist', numbered(p.m3uUrl))))) : '',
     h('div', { class: 'panel' },
       h('h2', {}, 'Server'),
       h('div', { class: 'muted' }, `ffmpeg: ${i.ffmpeg.ok ? `${i.ffmpeg.version}${i.ffmpeg.burst ? '' : ' (old version: tuning in is slower)'}` : `not found — ${i.ffmpeg.error}`}`),

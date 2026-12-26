@@ -62,6 +62,16 @@ test('?res= on the playlist gives every channel that resolution; without it noth
   assert.match(p, new RegExp(`\nhttp://tv.lan:7000/live/${c.id}/720p/index.m3u8\n`));
   assert.match(p, new RegExp(`tvg-id="basiccable.${c.id}"`), 'the same guide id');
   await assert.rejects(get('/playlist.m3u?res=900p'), /must be one of 1080p, 720p, 480p, 360p/);
+  // Numbered from 200: the playlist and its guide agree, gaps stay, links and ids don't change.
+  store.createChannel({ name: 'Cartoons', number: c.number + 4 });
+  const s = await get('/playlist.m3u?res=720p&start=200');
+  assert.deepEqual([...s.matchAll(/tvg-chno="(\d+)"/g)].map((m) => Number(m[1])), [200, 204]);
+  assert.match(s, /x-tvg-url="[^"]*\/epg\.xml\?start=200"/);
+  assert.match(s, new RegExp(`/live/${c.id}/720p/index.m3u8`));
+  const guide = await get('/epg.xml?start=200');
+  assert.match(guide, new RegExp(`id="basiccable.${c.id}"><display-name>Movies</display-name><display-name>200<`));
+  assert.match(await get('/playlist.m3u'), new RegExp(`tvg-chno="${c.number}"`));
+  for (const bad of ['0', '-5', 'abc', '100000']) await assert.rejects(get(`/playlist.m3u?start=${bad}`), /starting channel/);
   // Subtitle files of the channel itself aren't taken for a resolution called "sub".
   assert.equal(router.match('GET', '/live/1/sub/p1_0.vtt').params.name, 'p1_0.vtt');
   assert.equal(router.match('GET', '/live/1/480p/p1_00000.ts').params.quality, '480p');
