@@ -130,6 +130,46 @@ CREATE TABLE IF NOT EXISTS addons (
   error TEXT NOT NULL DEFAULT '',
   fetched_at INTEGER NOT NULL DEFAULT 0
 );
+-- M3U playlists (see playlists.js) and the live channels they list. Channels name an entry in options.live.
+CREATE TABLE IF NOT EXISTS playlists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',            -- '' for one added as a file, whose text is in body
+  body TEXT NOT NULL DEFAULT '',
+  guide_url TEXT NOT NULL DEFAULT '',      -- the user's own XMLTV link, before the one the playlist names
+  own_guide_url TEXT NOT NULL DEFAULT '',
+  skipped INTEGER NOT NULL DEFAULT 0,
+  fetched_at INTEGER NOT NULL DEFAULT 0,
+  tried_at INTEGER NOT NULL DEFAULT 0,     -- the last refresh that failed
+  error TEXT NOT NULL DEFAULT '',
+  guide_at INTEGER NOT NULL DEFAULT 0,
+  guide_error TEXT NOT NULL DEFAULT '',
+  start_number INTEGER                     -- its channels are numbered from here; null for the next free number
+);
+CREATE TABLE IF NOT EXISTS playlist_entries (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  pos INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  logo TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '',
+  tvg_id TEXT NOT NULL DEFAULT '',
+  headers TEXT NOT NULL DEFAULT '{}',
+  missing INTEGER NOT NULL DEFAULT 0,      -- gone from the playlist, kept because a channel plays it
+  PRIMARY KEY (playlist_id, key)
+);
+CREATE TABLE IF NOT EXISTS playlist_programmes (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  start INTEGER NOT NULL,
+  end INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS playlist_programmes_key ON playlist_programmes(playlist_id, key, start);
 CREATE TABLE IF NOT EXISTS meta_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
 -- Music for the generated channels (weather, news...): bundled downloads and the user's own files, per set.
 CREATE TABLE IF NOT EXISTS music_tracks (
@@ -169,7 +209,7 @@ CREATE TABLE IF NOT EXISTS playout_state (
 );
 `;
 
-const JSON_COLS = new Set(['options', 'content', 'cursor_prev', 'profiles', 'manifest']);
+const JSON_COLS = new Set(['options', 'content', 'cursor_prev', 'profiles', 'manifest', 'headers']);
 
 function hydrate(row) {
   if (!row) return row;
@@ -184,6 +224,10 @@ class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    // Databases from before playlists could have a starting channel.
+    if (!this.all('PRAGMA table_info(playlists)').some((c) => c.name === 'start_number')) {
+      this.db.exec('ALTER TABLE playlists ADD COLUMN start_number INTEGER');
+    }
   }
 
   all(sql, ...params) { return this.db.prepare(sql).all(...params).map(hydrate); }
@@ -220,8 +264,21 @@ class Store {
   // --- channels
   listChannels() { return this.all('SELECT * FROM channels ORDER BY number, id'); }
   getChannel(id) { return this.get('SELECT * FROM channels WHERE id = ?', Number(id)); }
+  /** The first number from `start` on that no channel has. */
+  freeNumber(start) {
+    const taken = new Set(this.listChannels().map((c) => c.number));
+    let n = start;
+    while (taken.has(n)) n++;
+    return n;
+  }
+  /** The number after the last channel. Playlists with a starting channel are blocks of their own, so they don't count. */
+  nextNumber() {
+    const blocks = new Set(this.all('SELECT id FROM playlists WHERE start_number IS NOT NULL').map((p) => p.id));
+    const last = this.listChannels().filter((c) => !blocks.has(c.options.live?.playlist)).at(-1);
+    return this.freeNumber((last?.number || 0) + 1);
+  }
   createChannel(c) {
-    const number = c.number ?? ((this.get('SELECT MAX(number) AS n FROM channels')?.n || 0) + 1);
+    const number = c.number ?? this.nextNumber();
     const r = this.run(
       `INSERT INTO channels(number, name, logo, resolution, fallback, fill_mode, round_minutes, options, enabled, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

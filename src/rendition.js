@@ -28,6 +28,8 @@ const TS_ZERO = 1.4;
 // point itself, seconds later. ffmpeg has to look that far for the sound, or it gives up on the file. It stops
 // looking as soon as it has found both.
 const PROBE = ['-analyzeduration', '30000000', '-probesize', '100000000'];
+// A live source arrives in real time, so all that looking would be waiting. It starts with picture and sound together.
+const LIVE_PROBE = ['-analyzeduration', '1500000'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** "720p" or "720" -> 720; null for anything that isn't one of HEIGHTS. */
@@ -175,7 +177,7 @@ export class Rendition extends Timeline {
     const meta = this.runner.programs.get(first.program) || {};
     const playlist = path.join(this.dir, `p${n}_.m3u8`);
     const out = encodeArgs(this.height, meta.source, { tonemap: this.caps.tonemap, audioCodec: meta.audioCodec, forceEncode });
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...PROBE, '-copyts', '-f', 'mpegts', '-i', 'pipe:0',
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...(this.runner.live ? LIVE_PROBE : PROBE), '-copyts', '-f', 'mpegts', '-i', 'pipe:0',
       '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', ...out, '-max_muxing_queue_size', '2048', '-output_ts_offset', String(-TS_ZERO),
       '-f', 'hls', '-hls_time', String(SEGMENT_SECONDS), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];

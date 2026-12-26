@@ -15,6 +15,9 @@ const HDR10 = /\bhdr(?:10(?:\+|plus)?)?(?![a-z0-9])/i;
 const HLG = /\bhlg\b/i;
 // Theatre recordings and TV-synced audio: never worth airing.
 const JUNK = /\b(cam|camrip|cam[ .-]rip|hdcam|hqcam|telesync|hdts|tsrip|hdtc|telecine|screener|dvdscr|pdvd|predvd|tv[ .-]?sync)\b/i;
+// AV1 can't be carried in MPEG-TS, which channels are streamed as: it plays with sound and no picture. Re-encoding
+// it live is too much for a small server, so another release is used. (Unlabelled ones are caught when probed.)
+const AV1 = /\bav-?0?1\b/i;
 const JUNK_CASED = /\b(TS|TC|SCR)\b/;
 
 export function addonBase(url) {
@@ -100,6 +103,7 @@ export function rankStreams(streams, channel, prefer = [], block = []) {
     const text = streamText(s);
     if (UNCACHED.test(text)) return;
     if (JUNK.test(text) || JUNK_CASED.test(text)) return;
+    if (AV1.test(text)) return;
     const lower = text.toLowerCase();
     if (exclude.some((k) => lower.includes(k))) return;
     if (blocked.some((re) => re.test(text))) return;

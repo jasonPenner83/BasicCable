@@ -13,6 +13,9 @@ import { utilityOf, renderUtilityFrame } from './utilities.js';
 import { pickTrack, trackPath, trackLabel } from './music.js';
 import { Timeline, readSegments } from './timeline.js';
 import { Rendition } from './rendition.js';
+import { liveOf, liveEntry, refreshPlaylist } from './playlists.js';
+import { probeLive, forgetProbe, needsEncoding, liveArgs } from './livetv.js';
+import { isFileItem } from './labels.js';
 
 // Read-ahead: ffmpeg reads up to READ_AHEAD_SECONDS ahead of real time, but each segment only appears in the
 // live playlist when its moment in the schedule arrives. Viewers stay on real time and in step with the guide,
@@ -24,6 +27,10 @@ import { Rendition } from './rendition.js';
 // times before they had built up a cushion; ~30s is where they stopped. The playlist lists ~60s, so a player
 // that stalls carries on where it was instead of being pushed out of the window.
 const SEGMENT_SECONDS = 6;
+const LIVE_SEGMENT_SECONDS = 3; // a live source fills segments no faster than real time: shorter ones start sooner
+const LIVE_HANG_MS = 20000;
+const LIVE_MAX_LEAD_SECONDS = 45;
+const LIVE_GOOD_SECONDS = 30; // a live stream that ran this long was fine: start counting failures afresh
 const EARLY_FAIL_SECONDS = 15; // ffmpeg dying before producing this much video means the file is the problem
 // A copied (not re-encoded) video can only be cut at its keyframes. Most files have one every 10s or less; some
 // rips go 30s+ without one, and segments that long make players stall. Past this, the video gets re-encoded.
@@ -186,6 +193,7 @@ export class ChannelRunner extends Timeline {
     let breakBefore = null; // the program whose commercial break has already played
     let following = false; // the last thing on air was a program that played to its end
     while (!this.stopped) {
+      if (liveOf(store.getChannel(this.channelId))) { await this.playLive(); continue; }
       const now = this.clock();
       let item = store.epgAt(this.channelId, now);
       // Never step back: after a program, only something later in the guide comes next. (The stream can be ahead
@@ -454,12 +462,76 @@ export class ChannelRunner extends Timeline {
     if (!saved || saved.video_id !== item.video_id || Date.now() - saved.updated_at > STATE_MAX_AGE_MS) return false;
     let stream;
     try { stream = JSON.parse(saved.stream); } catch { return false; }
-    if (!stream?.cand?.url || !stream.info) return false;
+    if (!stream?.cand?.url || !stream.info || stream.info.video?.codec_name === 'av1') return false;
     seedPrepared(item, channel, stream);
     if (saved.transcode) longGop.set(stream.cand.url, Date.now());
     log.info(`channel ${channel.number}: ${itemLabel(item)} was playing before the restart (at ${Math.round(saved.position)}s, ${Math.round((Date.now() - saved.updated_at) / 1000)}s ago); using the same stream`);
     return true;
   }
+
+  /**
+   * A channel from a playlist: its live stream, for as long as anyone watches. The guide only says what's on, it
+   * doesn't steer anything. When the stream drops it is opened again; while it's down, a slate says so.
+   */
+  async playLive() {
+    this.live = true;
+    let fails = 0;
+    let transcode = false;
+    while (!this.stopped) {
+      const channel = store.getChannel(this.channelId);
+      if (!channel) return this.stop();
+      const entry = liveEntry(channel);
+      this.setStatus({ state: 'resolving', stream: null, message: '' });
+      this.noteLiveItem();
+      let info = null;
+      if (entry) {
+        const pending = probeLive(entry, channel.resolution || 1080);
+        let settled = false;
+        pending.finally(() => { settled = true; });
+        // Keep players that are already watching fed while the stream is looked at.
+        while (this.segments.length && !settled && !this.stopped) {
+          if (this.leadSeconds() > 6) await Promise.race([pending, sleep(1000)]);
+          else await this.playSlate(channel.name, 'Reconnecting…', 4);
+        }
+        info = await pending;
+      }
+      if (this.stopped) return;
+      let message = entry ? "The stream isn't answering" : 'Its playlist was removed';
+      if (info) {
+        const encode = transcode || needsEncoding(info) || longGop.has(entry.url);
+        const audioIdx = pickAudio(info.audio, channel.options?.audioLanguage);
+        const audio = audioIdx == null ? null : info.audio[audioIdx];
+        this.setStatus({ state: 'playing', message: '', stream: { label: entry.name, codec: info.video.codec_name, height: info.video.height } });
+        log.info(`channel ${channel.number}: ${fails ? 'reopening' : 'playing'} the live stream @ ${info.video.height || '?'}p${encode ? ', re-encoding video' : ''}`);
+        // Every reopening can show a little again, which adds up to running behind: drop what nobody has seen.
+        if (this.leadSeconds() > LIVE_MAX_LEAD_SECONDS) this.dropUnpublished();
+        const args = liveArgs(entry, info, { audio, copyAudio: channel.options?.audio === 'copy', transcode: encode, burst: this.capsBurst, resuming: this.segments.length > 0, preset: BURN_PRESET });
+        const produced = await this.runFfmpeg(args, { maxSegment: encode ? 0 : LONG_SEGMENT_SECONDS, segmentSeconds: LIVE_SEGMENT_SECONDS, hangMs: LIVE_HANG_MS, ...this.describeOutput(info, channel, !encode) });
+        if (this.stopped) return;
+        if (produced.longSegment) { longGop.set(entry.url, Date.now()); continue; }
+        if (produced.seconds >= LIVE_GOOD_SECONDS) { fails = 0; continue; }
+        // Nothing at all came out, twice: maybe it can't be copied as it is.
+        if (!produced.seconds && fails) transcode = !encode;
+        message = 'The stream keeps stopping';
+        forgetProbe(entry);
+      }
+      fails++;
+      this.setStatus({ state: 'error', message });
+      log.warn(`channel ${channel.number}: ${message} (attempt ${fails})`);
+      // The links in a playlist can expire: get a fresh copy before trying again.
+      if (entry && (fails === 2 || fails % 10 === 0)) refreshPlaylist(entry.playlist_id).catch(() => {});
+      if (fails > 1 || !this.segments.length || !entry) await this.playSlate(channel.name, `${message}. Trying again…`, Math.min(60, 5 * fails));
+    }
+  }
+
+  /** The guide item shown as playing on a live channel, which moves on by itself. */
+  noteLiveItem() {
+    const item = store.epgAt(this.channelId, Date.now());
+    this.status.item = item ? { ...item, label: itemLabel(item) } : null;
+  }
+
+  /** A live source gives no head start: wait for a second segment, or the player runs dry right after the first. */
+  waitReady(minSegments = this.live ? 2 : 1, timeoutMs) { return super.waitReady(minSegments, timeoutMs); }
 
   /**
    * A generated channel (the weather forecast): one music track at a time over a picture drawn for it, the
@@ -673,7 +745,7 @@ export class ChannelRunner extends Timeline {
   }
 
   /** Runs one ffmpeg program into its own HLS playlist and folds its segments into the channel playlist. */
-  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '', source = null, audioCodec = 'aac' } = {}) {
+  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '', source = null, audioCodec = 'aac', segmentSeconds = SEGMENT_SECONDS, hangMs = 45000 } = {}) {
     const n = ++this.program;
     const spawnedAt = Date.now();
     // The trailing "_" matters: ffmpeg names WebVTT segments "<playlist name><index>.vtt", i.e. p3_0.vtt.
@@ -683,7 +755,7 @@ export class ChannelRunner extends Timeline {
     // With maxSegment, ffmpeg also reports its progress, so a segment that stays open too long can be told
     // apart from a hung source (ffmpeg keeps the open segment in memory, so its file doesn't grow).
     const args = [...(maxSegment ? ['-progress', 'pipe:2', '-stats_period', '1'] : []), ...inputArgs, '-output_ts_offset', this.contentTotal.toFixed(3),
-      '-f', 'hls', '-hls_time', String(SEGMENT_SECONDS), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
+      '-f', 'hls', '-hls_time', String(segmentSeconds), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];
     log.debug('ffmpeg', args.join(' '));
     return new Promise((resolve) => {
@@ -740,7 +812,7 @@ export class ChannelRunner extends Timeline {
         if (seen) this.resolveWaiters();
         this.pruneFiles();
       };
-      // Watchdog: segments arrive at least every few seconds while ffmpeg works. If none has for 45s the source
+      // Watchdog: segments arrive at least every few seconds while ffmpeg works. If none has for a while (hangMs) the source
       // has hung; kill ffmpeg so playback picks up again from the last delivered second.
       let lastNew = Date.now();
       let seenAtCheck = 0;
@@ -756,8 +828,8 @@ export class ChannelRunner extends Timeline {
           proc.kill('SIGKILL');
           return;
         }
-        if (Date.now() - lastNew > 45000 && !proc.killed) {
-          log.warn(`channel ${this.channelId}: no new video for 45s, restarting the stream`);
+        if (Date.now() - lastNew > hangMs && !proc.killed) {
+          log.warn(`channel ${this.channelId}: no new video for ${hangMs / 1000}s, restarting the stream`);
           proc.kill('SIGKILL');
         }
       }, 1000);
@@ -784,6 +856,13 @@ export class ChannelRunner extends Timeline {
   noteLag(mode = '') {
     if (!this.anchored) return;
     const now = Date.now();
+    if (this.live) {
+      // A live source can't be hurried: after a stall, the channel's clock moves back to where the video is.
+      const behind = -this.leadSeconds();
+      if (behind > 0) this.timeBase += behind * 1000;
+      if (now - (this.liveItemAt || 0) > 10000) { this.liveItemAt = now; this.noteLiveItem(); }
+      return;
+    }
     const rate = this.lagRate ||= { at: now, content: this.contentTotal, prev: null };
     if (now - rate.at >= LAG_RATE_MS) Object.assign(rate, { prev: { at: rate.at, content: rate.content }, at: now, content: this.contentTotal });
     const lead = this.leadSeconds();
@@ -898,7 +977,7 @@ export async function skipToNext(channelId, itemId = null, { restart = false } =
   // If the channel is streaming, cut where its published video ends: players already have the part before it.
   let at = Math.max(Date.now(), publishedEdge(id) ?? 0);
   const cur = store.epgAt(id, at);
-  if (!cur || cur.type === 'utility' || (itemId != null && cur.id !== Number(itemId))) return null;
+  if (!cur || !isFileItem(cur) || (itemId != null && cur.id !== Number(itemId))) return null;
   if (restart) {
     stopRunner(id);
     at = Math.max(Date.now(), cur.start + 1000);

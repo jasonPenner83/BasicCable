@@ -6,6 +6,7 @@ import { resolveCatalog, addonAllowed } from './catalogs.js';
 import { lastShown, noRepeatDays, KEEP_DAYS } from './history.js';
 import { breakAllowance } from './commercials.js';
 import { utilityOf, utilityRows } from './utilities.js';
+import { liveOf, liveRows, liveGuideStart } from './playlists.js';
 import { fileFacts, fileFact, typicalSeconds } from './lengths.js';
 
 const MIN = 60 * 1000;
@@ -486,6 +487,15 @@ export function replaceItem(channelId, itemId, { now = Date.now() } = {}) {
   return buildChannel(channelId, { rebuild: true, now, replace: { id: Number(itemId) } });
 }
 
+/** Write guide rows that don't move any show's place (generated and live channels). */
+function insertRows(channelId, rows) {
+  const ins = store.db.prepare(`INSERT INTO epg(channel_id, start, end, type, meta_id, video_id, title, episode_title, season, episode, poster, background, description, origin, truncated, cursor_prev)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const r of rows) {
+    ins.run(channelId, r.start, r.end, r.type, r.meta_id, r.video_id, r.title, r.episode_title, r.season, r.episode, r.poster, r.background, r.description, r.origin, r.truncated, '{}');
+  }
+}
+
 async function doBuild(channelId, { rebuild = false, now = Date.now(), extend = null, replace = null } = {}) {
   const channel = store.getChannel(channelId);
   if (!channel) return;
@@ -500,11 +510,17 @@ async function doBuild(channelId, { rebuild = false, now = Date.now(), extend = 
       const last = store.epgLast(channelId);
       const t = last && last.end > now ? last.end : Math.max(DateTime.fromMillis(now, { zone }).startOf('hour').toMillis(), last?.end ?? 0);
       if (t >= horizon) return true;
-      const ins = store.db.prepare(`INSERT INTO epg(channel_id, start, end, type, meta_id, video_id, title, episode_title, season, episode, poster, background, description, origin, truncated, cursor_prev)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      for (const r of utilityRows(channel, t, horizon, zone)) {
-        ins.run(channelId, r.start, r.end, r.type, r.meta_id, r.video_id, r.title, r.episode_title, r.season, r.episode, r.poster, r.background, r.description, r.origin, r.truncated, '{}');
-      }
+      insertRows(channelId, utilityRows(channel, t, horizon, zone));
+      return true;
+    });
+  }
+
+  // Channels from a playlist: written again from what's on now, as the playlist's guide may have changed.
+  if (liveOf(channel)) {
+    return store.tx(() => {
+      const from = liveGuideStart(channel, now, zone);
+      store.run('DELETE FROM epg WHERE channel_id = ? AND (end > ? OR end < ?)', channelId, from, now - 48 * HOUR);
+      insertRows(channelId, liveRows(channel, from, horizon, zone));
       return true;
     });
   }
