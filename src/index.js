@@ -14,6 +14,7 @@ import { prerenderArt } from './art.js';
 import { startHistory } from './history.js';
 import { startCommercials } from './commercials.js';
 import { store } from './db.js';
+import { startStats } from './stats.js';
 import { startMusic } from './music.js';
 import { startNuvioSync } from './nuvio.js';
 
@@ -45,7 +46,7 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   // Log what clients ask for (Stremio, IPTV players), but not segment/health/UI noise unless it went wrong,
   // so a player hitting a missing segment or a refused request shows up.
-  const noisy = /^\/(live\/[^/]+\/(p\d|sub\/|video\.m3u8|subs\.m3u8)|health|api\/|app\.js|style\.css|icon\.svg|logo\/)/.test(pathname) || pathname === '/';
+  const noisy = /^\/(live\/[^/]+\/(\d+p\/)?(p\d|sub\/|video\.m3u8|subs\.m3u8)|health|api\/|app\.js|style\.css|icon\.svg|logo\/)/.test(pathname) || pathname === '/';
   const t0 = Date.now();
   res.on('finish', () => {
     if (noisy && res.statusCode < 400) return;
@@ -113,6 +114,7 @@ server.listen(config.port, config.host, async () => {
   if (!caps.ok) log.error(`ffmpeg not found (${caps.error}); live playback will not work`);
   else log.info(`ffmpeg ${caps.version}${caps.burst ? '' : ' (no initial burst support, tuning in will be slower)'}`);
   startReaper();
+  startStats();
   startHistory();
   startCommercials();
   startMusic(store.listChannels().map((c) => c.options?.utility?.music).filter(Boolean));

@@ -187,3 +187,17 @@ input.pw { background: var(--bg); border: 1px solid var(--line); border-radius: 
 .addon-row.status-unused { opacity: .75; }
 .access-box { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
 .access-details { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
+/* stats page */
+.stat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stat-tiles .panel, .stat-charts .panel { margin: 0; }
+.tile b { display: block; font-size: 24px; line-height: 1.3; }
+.stat-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.chart .plot { position: relative; height: 120px; margin: 10px 0 4px; }
+.chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.chart .grid { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.chart .line { fill: none; stroke: var(--accent-2); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.chart .cross { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--muted); pointer-events: none; }
+.chart .ymax { position: absolute; top: 2px; left: 0; color: var(--muted); font-size: 11px; }
+.stats td { font-variant-numeric: tabular-nums; vertical-align: top; }
+.stats .muted { font-size: 12px; }
