@@ -723,7 +723,7 @@ function registerTools(server) {
     annotations: RO,
   }, async ({ playlist, query, limit }) => {
     if (playlist === undefined) {
-      return text(listPlaylists().map((p) => `- ${p.name}: ${p.entries} channels, ${p.channels.length} in use${p.error ? ` (last refresh failed: ${p.error})` : ''}`).join('\n') || 'No playlists yet.');
+      return text(listPlaylists().map((p) => `- ${p.name}: ${p.entries} channels, ${p.channels.length} in use${p.startNumber ? `, numbered from ${p.startNumber}` : ''}${p.error ? ` (last refresh failed: ${p.error})` : ''}`).join('\n') || 'No playlists yet.');
     }
     const r = browsePlaylist(playlistByRef(playlist).id, { q: query, limit });
     return text(`${r.total} channels${r.total > r.entries.length ? `, first ${r.entries.length}` : ''}:\n${r.entries.map((e) => `- ${e.name}${e.group ? ` (${e.group})` : ''}${e.channel ? ` [channel ${e.channel}]` : ''}`).join('\n')}`);
@@ -736,10 +736,11 @@ function registerTools(server) {
       url: z.string().describe('Link to the M3U playlist'),
       name: z.string().optional(),
       guide_url: z.string().optional().describe('XMLTV guide link, if the playlist does not name one'),
+      start_number: z.number().int().min(1).max(99999).optional().describe('Number its channels from here, e.g. 200 (default: the next free channel number)'),
     }),
     annotations: WRITE,
-  }, async ({ url, name, guide_url }) => {
-    const p = await ops.addPlaylist({ url, name, guideUrl: guide_url });
+  }, async ({ url, name, guide_url, start_number }) => {
+    const p = await ops.addPlaylist({ url, name, guideUrl: guide_url, startNumber: start_number });
     return text(`Added playlist ${p.name}: ${p.entries} live channels${p.skipped ? `, ${p.skipped} other entries skipped` : ''}.`);
   });
 

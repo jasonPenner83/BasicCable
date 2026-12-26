@@ -1266,13 +1266,15 @@ function playlistFields(p = null) {
     file: h('input', { type: 'file', accept: '.m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl' }),
     name: h('input', { type: 'text', value: p?.name || '', placeholder: 'optional' }),
     guide: h('input', { type: 'url', placeholder: p?.customGuide ? `${p.guideHost}/… (leave empty to keep it)` : p?.guideHost ? `${p.guideHost} (from the playlist)` : 'optional XMLTV link' }),
+    start: h('input', { type: 'number', min: 1, max: 99999, step: 1, value: p?.startNumber ?? '', placeholder: 'auto' }),
   };
   const field = (label, el, hint) => h('label', { class: 'field' }, label, el, hint ? h('span', { class: 'hint' }, hint) : null);
   return {
     el: h('div', { class: 'grid-form' }, field('Playlist link', f.url, 'M3U or M3U8. A link to a single live stream works too'), field('Or a file', f.file),
-      field('Name', f.name), field('TV guide link', f.guide, 'Only needed when the playlist doesn\'t name its own')),
+      field('Name', f.name), field('TV guide link', f.guide, 'Only needed when the playlist doesn\'t name its own'),
+      field('Starting channel', f.start, p?.channels.length ? 'A new number moves the channels you already added from this playlist' : 'For example 200, to number its channels 200, 201, 202… Empty: the next free number')),
     async body() {
-      const b = { name: f.name.value.trim() };
+      const b = { name: f.name.value.trim(), startNumber: f.start.value };
       if (f.url.value.trim()) b.url = f.url.value.trim();
       else if (f.file.files[0]) b.text = await f.file.files[0].text();
       if (f.guide.value.trim()) b.guideUrl = f.guide.value.trim();
@@ -1313,6 +1315,7 @@ function playlistPanel(p, open = false) {
   return h('div', { class: 'panel' },
     h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, p.name), h('span', { class: 'badge' }, `${p.entries} channels`),
       p.channels.length ? h('span', { class: 'badge ok' }, `${p.channels.length} in use`) : null,
+      p.startNumber ? h('span', { class: 'badge' }, `from channel ${p.startNumber}`) : null,
       p.error ? h('span', { class: 'badge warn', title: p.error }, '⚠ refresh failed') : null,
       h('span', { class: 'spacer' }),
       open ? h('a', { class: 'btn small ghost', href: '#/playlists' }, 'All playlists') : h('a', { class: 'btn small primary', href: `#/playlists/${p.id}` }, 'Pick channels'),
@@ -1335,7 +1338,7 @@ function playlistBrowser(p) {
   const count = h('span', { class: 'hint' });
   const add = h('button', { class: 'btn primary', disabled: true, onclick: (e) => busy(e.currentTarget, async () => {
     const r = await api(`/api/playlists/${p.id}/channels`, { method: 'POST', body: { keys: [...picked.keys()] } });
-    toast(r.created.length === 1 ? `${r.created[0].name} is now channel ${r.created[0].number}` : `Added ${r.created.length} channels`);
+    toast(r.created.length === 1 ? `${r.created[0].name} is now channel ${r.created[0].number}` : r.created.length ? `Added ${r.created.length} channels, ${r.created[0].number} to ${r.created.at(-1).number}` : 'Those channels are already added');
     route();
   }) }, 'Add channels');
   const sync = () => { add.disabled = !picked.size; add.textContent = picked.size ? `Add ${picked.size} channel${picked.size === 1 ? '' : 's'}` : 'Add channels'; };

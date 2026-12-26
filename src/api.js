@@ -260,7 +260,7 @@ function exportBackup({ includeSettings = false } = {}) {
     const s = store.getSettings();
     out.settings = Object.fromEntries(SETTINGS_KEYS.map((k) => [k, s[k]]));
     // Playlist links often hold a login, so they only travel with the settings.
-    out.playlists = store.all('SELECT id, name, url, body, guide_url FROM playlists ORDER BY id');
+    out.playlists = store.all('SELECT id, name, url, body, guide_url, start_number FROM playlists ORDER BY id');
   }
   return out;
 }
@@ -329,7 +329,7 @@ async function restorePlaylists(created, data, addMissing) {
     if (match) ids.set(old, match.id);
     else if (p && addMissing) {
       try {
-        ids.set(old, (await playlists.addPlaylist({ name: p.name, url: p.url, text: p.body, guideUrl: p.guide_url })).id);
+        ids.set(old, (await playlists.addPlaylist({ name: p.name, url: p.url, text: p.body, guideUrl: p.guide_url, startNumber: p.start_number })).id);
       } catch (e) {
         failed.push(p.name);
         log.warn(`restore: playlist ${p.name}: ${e.message}`);
@@ -563,7 +563,7 @@ async function addPlaylistChannelsOp(id, keys) {
     const e = store.get('SELECT * FROM playlist_entries WHERE playlist_id = ? AND key = ?', p.id, key);
     if (!e) throw new HttpError(404, 'That channel is no longer in the playlist');
     return store.createChannel({
-      name: e.name, logo: e.logo, resolution: store.getSettings().defaultResolution, fill_mode: 'sequential', round_minutes: 0,
+      number: p.start_number ? store.freeNumber(p.start_number) : undefined, name: e.name, logo: e.logo, resolution: store.getSettings().defaultResolution, fill_mode: 'sequential', round_minutes: 0,
       options: { live: { playlist: p.id, key }, subtitles: 'off', noRepeatDays: 0, commercialsPerBreak: 0, upNextOverlay: false, audio: 'aac', audioLanguage: 'eng' },
     });
   }));

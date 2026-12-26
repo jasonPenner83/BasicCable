@@ -159,6 +159,55 @@ test('channels from a playlist: guide, renamed and removed entries, backup, dele
   ops.deletePlaylist(back.options.live.playlist, { withChannels: true });
 });
 
+test('a starting channel gives a playlist its own block of numbers', async () => {
+  const made = [];
+  const own = async (b) => { const c = await ops.createChannel(b); made.push(c.id); return c.number; };
+  const text = (n) => `#EXTM3U\n${Array.from({ length: n }, (_, i) => `#EXTINF:-1,Ch ${i + 1}\nhttp://tv/${i + 1}.m3u8\n`).join('')}`;
+  const numbers = (id) => listPlaylists().find((p) => p.id === id).channels.map((c) => [c.name, c.number]);
+  await own({ name: 'Mine', number: 5 });
+  await own({ name: 'In the way', number: 201 });
+  store.updateChannel(made[1], { options: { live: { playlist: 0, key: 'x' } } });
+
+  const p = await ops.addPlaylist({ name: 'Block', text: text(4), startNumber: '200' });
+  assert.equal(p.startNumber, 200);
+  const keys = browsePlaylist(p.id).entries.map((e) => e.key);
+  assert.deepEqual((await ops.addPlaylistChannels(p.id, keys.slice(0, 2))).map((c) => c.number), [200, 202], 'skips a number in use');
+  assert.deepEqual((await ops.addPlaylistChannels(p.id, keys.slice(2))).map((c) => c.number), [203, 204], 'later ones carry on');
+
+  store.deleteChannel(made[1]);
+  assert.equal(await own({ name: 'Mine too' }), 6, "a new channel doesn't land in the playlist's block");
+
+  await ops.updatePlaylist(p.id, { name: 'Renamed', startNumber: 200 });
+  assert.deepEqual(numbers(p.id).map((x) => x[1]), [200, 202, 203, 204], 'the same start moves nothing');
+  await ops.updatePlaylist(p.id, { startNumber: 201 });
+  assert.deepEqual(numbers(p.id), [['Ch 1', 201], ['Ch 2', 202], ['Ch 3', 203], ['Ch 4', 204]], 'a new start moves them, in order');
+  await ops.updatePlaylist(p.id, { startNumber: 5 });
+  assert.deepEqual(numbers(p.id).map((x) => x[1]), [7, 8, 9, 10], 'around my own 5 and 6');
+  for (const bad of [0, -3, 1.5, 'abc', 1e6]) await assert.rejects(ops.updatePlaylist(p.id, { startNumber: bad }), /starting channel/);
+
+  const full = ops.exportBackup({ includeSettings: true });
+  ops.deletePlaylist(p.id, { withChannels: true });
+  await ops.importBackup(full, { includeSettings: true });
+  const back = listPlaylists().find((x) => x.name === 'Renamed');
+  assert.equal(back.startNumber, 5, 'kept in a backup');
+  await ops.updatePlaylist(back.id, { startNumber: '' });
+  assert.equal(listPlaylists().find((x) => x.id === back.id).startNumber, null);
+  for (const c of store.listChannels()) store.deleteChannel(c.id);
+  ops.deletePlaylist(back.id);
+});
+
+test('a database from before the starting channel gets it, and keeps its playlists', () => {
+  const dir = path.join(tmp, 'old');
+  const run = (code) => {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, DATA_DIR: dir }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const db = JSON.stringify(new URL('../src/db.js', import.meta.url).href);
+  run(`const { store } = await import(${db}); store.run("INSERT INTO playlists(name) VALUES ('Old')"); store.db.exec('ALTER TABLE playlists DROP COLUMN start_number');`);
+  assert.match(run(`const { store } = await import(${db}); console.log(JSON.stringify(store.get('SELECT name, start_number FROM playlists')));`), /{"name":"Old","start_number":null}/);
+});
+
 test('picks the version that fits the channel, with its own sound', () => {
   const v = (index, height) => ({ index, codec_type: 'video', codec_name: 'h264', height });
   const a = (index) => ({ index, codec_type: 'audio', codec_name: 'aac', channels: 2 });

@@ -275,6 +275,26 @@ export function liveEntry(channel) {
   return (l && store.get('SELECT * FROM playlist_entries WHERE playlist_id = ? AND key = ?', l.playlist, l.key)) || null;
 }
 
+/** A starting channel as typed: a number, or null when left empty. */
+function startNumber(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 99999) throw fail('The starting channel must be a whole number from 1 to 99999');
+  return n;
+}
+
+/** Number a playlist's channels again from `start`, in the order they are in, around the numbers others have. */
+function renumber(id, start) {
+  const own = channelsOf(id);
+  const ids = new Set(own.map((c) => c.id));
+  const taken = new Set(store.listChannels().filter((c) => !ids.has(c.id)).map((c) => c.number));
+  let n = start;
+  for (const c of own) {
+    while (taken.has(n)) n++;
+    store.updateChannel(c.id, { number: n++ });
+  }
+}
+
 /** What the web UI shows. Links stay on the server (they may hold a password), so only the host is named. */
 export function publicPlaylist(p) {
   const host = (u) => { try { return new URL(u).host; } catch { return ''; } };
@@ -282,7 +302,7 @@ export function publicPlaylist(p) {
     id: p.id, name: p.name, host: host(p.url), guideHost: host(p.guide_url || p.own_guide_url), customGuide: !!p.guide_url,
     entries: store.get('SELECT COUNT(*) AS n FROM playlist_entries WHERE playlist_id = ? AND missing = 0', p.id).n,
     channels: channelsOf(p.id).map((c) => ({ id: c.id, number: c.number, name: c.name, missing: !!liveEntry(c)?.missing })),
-    skipped: p.skipped, fetchedAt: p.fetched_at, error: p.error, guideAt: p.guide_at, guideError: p.guide_error,
+    startNumber: p.start_number, skipped: p.skipped, fetchedAt: p.fetched_at, error: p.error, guideAt: p.guide_at, guideError: p.guide_error,
   };
 }
 
@@ -344,7 +364,7 @@ async function load({ url, body, name }) {
   return parsed;
 }
 
-/** Add a playlist from a link or from the text of an M3U file: { name, url | text, guideUrl }. */
+/** Add a playlist from a link or from the text of an M3U file: { name, url | text, guideUrl, startNumber }. */
 export async function addPlaylist(b) {
   const url = b.url ? httpUrl(b.url, 'The playlist link') : '';
   const body = url ? '' : String(b.text || '');
@@ -352,13 +372,17 @@ export async function addPlaylist(b) {
   if (url && store.get('SELECT id FROM playlists WHERE url = ?', url)) throw fail('That playlist is already here', 409);
   const guide = b.guideUrl ? httpUrl(b.guideUrl, 'The guide link') : '';
   const name = String(b.name || '').trim().slice(0, 80) || (url ? new URL(url).hostname : 'Playlist');
+  const start = startNumber(b.startNumber);
   const parsed = await load({ url, body, name });
-  const { lastInsertRowid } = store.run('INSERT INTO playlists(name, url, body, guide_url) VALUES (?, ?, ?, ?)', name, url, body, guide);
+  const { lastInsertRowid } = store.run('INSERT INTO playlists(name, url, body, guide_url, start_number) VALUES (?, ?, ?, ?, ?)', name, url, body, guide, start);
   saveEntries(Number(lastInsertRowid), parsed);
   return getRow(lastInsertRowid);
 }
 
-/** Change a playlist's name, link, file or guide link; an empty guide link goes back to the playlist's own. */
+/**
+ * Change a playlist's name, link, file, guide link or starting channel; an empty guide link goes back to the
+ * playlist's own. A new starting channel moves the channels already made from it there too.
+ */
 export async function updatePlaylist(id, b) {
   const p = requirePlaylist(id);
   const next = { ...p };
@@ -366,9 +390,11 @@ export async function updatePlaylist(id, b) {
   if (b.url) { next.url = httpUrl(b.url, 'The playlist link'); next.body = ''; }
   else if (b.text) { next.body = String(b.text); next.url = ''; }
   if (b.guideUrl !== undefined) next.guide_url = b.guideUrl ? httpUrl(b.guideUrl, 'The guide link') : '';
+  if (b.startNumber !== undefined) next.start_number = startNumber(b.startNumber);
   const parsed = b.url || b.text ? await load(next) : null;
-  store.run('UPDATE playlists SET name = ?, url = ?, body = ?, guide_url = ?, guide_at = 0 WHERE id = ?', next.name, next.url, next.body, next.guide_url, p.id);
+  store.run('UPDATE playlists SET name = ?, url = ?, body = ?, guide_url = ?, start_number = ?, guide_at = 0 WHERE id = ?', next.name, next.url, next.body, next.guide_url, next.start_number, p.id);
   if (parsed) saveEntries(p.id, parsed);
+  if (next.start_number && next.start_number !== p.start_number) store.tx(() => renumber(p.id, next.start_number));
   return getRow(p.id);
 }
 
