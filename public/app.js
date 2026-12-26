@@ -328,6 +328,9 @@ function channelForm(ch) {
     preferHdr: h('input', { type: 'checkbox', checked: !!o.preferHdr }),
     preferHdr10: h('input', { type: 'checkbox', checked: !!o.preferHdr10 }),
     upNextOverlay: h('input', { type: 'checkbox', checked: !!o.upNextOverlay }),
+    screenFit: h('select', {},
+      h('option', { value: 'original', selected: o.screenFit !== '4:3' }, 'As the file is'),
+      h('option', { value: '4:3', selected: o.screenFit === '4:3' }, 'Fix stretched 4:3 shows')),
     noRepeatDays: h('input', { type: 'number', min: 0, max: 60, step: 0.5, value: o.noRepeatDays ?? 3 }),
     enabled: h('input', { type: 'checkbox', checked: !!c.enabled }),
   };
@@ -340,7 +343,7 @@ function channelForm(ch) {
       options: {
         audioLanguage: f.audioLanguage.value, audio: f.audio.value, subtitles: f.subtitles.value, excludeKeywords: f.excludeKeywords.value,
         avoidDolbyVision: f.avoidDolbyVision.checked, includeSpecials: f.includeSpecials.checked, keepPartsTogether: f.keepPartsTogether.checked,
-        preferHdr: f.preferHdr.checked, preferHdr10: f.preferHdr10.checked, upNextOverlay: f.upNextOverlay.checked, noRepeatDays: f.noRepeatDays.value,
+        preferHdr: f.preferHdr.checked, preferHdr10: f.preferHdr10.checked, upNextOverlay: f.upNextOverlay.checked, screenFit: f.screenFit.value, noRepeatDays: f.noRepeatDays.value,
         commercialsPerBreak: o.commercialsPerBreak || 0, commercialBundles: o.commercialBundles || [],
         access: accessBox.value(),
       },
@@ -363,6 +366,7 @@ function channelForm(ch) {
       field('Audio language', f.audioLanguage, 'ISO 639-2, e.g. eng, spa, jpn'),
       field('Audio', f.audio),
       field('English subtitles', f.subtitles, 'Prefers an SDH track; image subs (Blu-ray PGS) need re-encoding to show'),
+      field('Screen fitting', f.screenFit, 'For channels where every show is 4:3. Files stretched to widescreen get their real shape back; the rest stay as they are'),
       field('Skip streams containing', f.excludeKeywords, 'Comma separated'),
       field('Don\'t repeat within (days)', f.noRepeatDays, 'Anything that aired waits this long before airing again. 0 = no limit')),
     h('div', { class: 'row', style: { marginTop: '14px' } },

@@ -61,6 +61,8 @@ function channelInput(b, partial = false) {
       keepPartsTogether: !!o.keepPartsTogether,
       // An "Up next" box over the last minute of each program (that minute is re-encoded to draw it).
       upNextOverlay: !!o.upNextOverlay,
+      // '4:3': widescreen files that are really a stretched 4:3 picture are shown as 4:3 again.
+      screenFit: o.screenFit === '4:3' ? '4:3' : 'original',
       // Commercial breaks between programs: how many clips (0 = off) and from which bundles (none picked = all).
       commercialsPerBreak: Math.max(0, Math.min(ads.MAX_PER_BREAK, parseInt(o.commercialsPerBreak, 10) || 0)),
       commercialBundles: [...new Set((Array.isArray(o.commercialBundles) ? o.commercialBundles : String(o.commercialBundles || '').split(','))

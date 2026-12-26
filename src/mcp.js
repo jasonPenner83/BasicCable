@@ -182,7 +182,7 @@ function channelConfigLine(c) {
   return [`${c.resolution}p (fallback ${c.fallback})`, { shuffle: 'shuffle shows', sequential: 'rotate shows in order', random: 'random episodes' }[c.fill_mode],
     `round to ${c.round_minutes || 0} min`, `subtitles ${o.subtitles || 'auto'}`, `audio ${o.audio || 'aac'}/${o.audioLanguage || 'eng'}`,
     o.excludeKeywords?.length ? `skip: ${o.excludeKeywords.join(', ')}` : null, o.avoidDolbyVision === false ? 'allows Dolby Vision' : null,
-    o.includeSpecials ? 'includes specials' : null, o.keepPartsTogether ? 'multi-part episodes together' : null, o.preferHdr10 ? 'prefers HDR10' : null, o.preferHdr ? 'prefers HDR' : null, o.upNextOverlay ? 'up-next overlay' : null,
+    o.includeSpecials ? 'includes specials' : null, o.keepPartsTogether ? 'multi-part episodes together' : null, o.preferHdr10 ? 'prefers HDR10' : null, o.preferHdr ? 'prefers HDR' : null, o.upNextOverlay ? 'up-next overlay' : null, o.screenFit === '4:3' ? 'stretched pictures shown as 4:3' : null,
     noRepeatDays(c) ? `no repeats within ${noRepeatDays(c)} days` : 'repeats allowed',
     perBreak(c) ? `${perBreak(c)} commercial${perBreak(c) > 1 ? 's' : ''} per break (${o.commercialBundles?.length ? o.commercialBundles.join(', ') : 'all bundles'})` : null,
     c.enabled ? null : 'DISABLED'].filter(Boolean).join(' · ');
@@ -246,6 +246,8 @@ const channelFields = {
   prefer_hdr10: z.boolean().optional().describe('Among releases at the chosen resolution, prefer HDR10/HDR10+ first'),
   up_next_overlay: z.boolean().optional()
     .describe('Show a box in the corner during the last minute of each program with what is on next and after that (re-encodes that minute; skipped for HDR)'),
+  screen_fit: z.enum(['original', '4:3']).optional()
+    .describe('"4:3" for channels of 4:3 shows: files with the picture stretched to widescreen are shown as 4:3 again (others are left alone). "original" shows every file as it is (default)'),
   commercials_per_break: z.number().int().min(0).max(MAX_PER_BREAK).optional()
     .describe('Commercials played between programs: 0 = no commercial breaks, 1-3 clips per break'),
   commercial_bundles: z.array(z.string()).optional()
@@ -253,7 +255,7 @@ const channelFields = {
   no_repeat_days: z.number().min(0).max(60).optional().describe('An episode or movie that aired waits this many days before airing again on the channel (default 3; 0 = no limit)'),
 };
 
-const OPTION_KEYS = { subtitles: 'subtitles', audio: 'audio', audio_language: 'audioLanguage', exclude_keywords: 'excludeKeywords', avoid_dolby_vision: 'avoidDolbyVision', include_specials: 'includeSpecials', keep_parts_together: 'keepPartsTogether', prefer_hdr: 'preferHdr', prefer_hdr10: 'preferHdr10', up_next_overlay: 'upNextOverlay', no_repeat_days: 'noRepeatDays', commercials_per_break: 'commercialsPerBreak', commercial_bundles: 'commercialBundles' };
+const OPTION_KEYS = { subtitles: 'subtitles', audio: 'audio', audio_language: 'audioLanguage', exclude_keywords: 'excludeKeywords', avoid_dolby_vision: 'avoidDolbyVision', include_specials: 'includeSpecials', keep_parts_together: 'keepPartsTogether', prefer_hdr: 'preferHdr', prefer_hdr10: 'preferHdr10', up_next_overlay: 'upNextOverlay', screen_fit: 'screenFit', no_repeat_days: 'noRepeatDays', commercials_per_break: 'commercialsPerBreak', commercial_bundles: 'commercialBundles' };
 
 /** Plain tool arguments -> the REST-style body ops.* expect. Options merge over the channel's current ones. */
 function channelBody(args, current = null) {

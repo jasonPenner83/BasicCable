@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config, log } from './config.js';
+import { fitScale } from './fitting.js';
 import { Timeline, readSegments } from './timeline.js';
 
 // Height -> the most video bitrate it may use, in kbit/s. Quiet scenes use less (it's constant quality below that).
@@ -45,7 +46,8 @@ const boxWidth = (height) => Math.round((height * 16) / 9 / 2) * 2;
 
 /**
  * ffmpeg's output options for one program. `source` describes what the channel is sending: { video, bitrate } of
- * a copied file, or null for something generated or re-encoded.
+ * a copied file, or null for something generated or re-encoded. `stretched`: it is only marked to be shown as
+ * 4:3 (see fitting.js); here it gets real 4:3 pixels, for players that ignore the mark.
  */
 export function encodeArgs(height, source, { tonemap = true, audioCodec = null, forceEncode = false } = {}) {
   const cap = LADDER.get(height);
@@ -57,14 +59,14 @@ export function encodeArgs(height, source, { tonemap = true, audioCodec = null, 
   // second time when it fits: two encodes at once are more than a small server can do in real time.
   const h264 = v?.codec_name === 'h264' && (!v.pix_fmt || v.pix_fmt === 'yuv420p' || v.pix_fmt === 'yuvj420p') &&
     !/^(smpte2084|arib-std-b67)$/.test(v.color_transfer || '');
-  const fits = !forceEncode && h264 && v.width && v.width <= width && v.height <= height &&
+  const fits = !forceEncode && !source?.stretched && h264 && v.width && v.width <= width && v.height <= height &&
     (source.encoded || (kbps && kbps <= cap + AUDIO_KBPS));
   // Lossless and DTS tracks (channels that keep the original audio) can be bigger than the picture.
   const audio = !audioCodec || ['aac', 'ac3', 'eac3'].includes(audioCodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`, '-ac', '2'];
   if (fits) return ['-c:v', 'copy', ...audio];
   // Never more than the source uses (a small file scaled down), but enough to look right.
   const max = Math.round(kbps ? Math.min(cap, Math.max(kbps, cap / 3)) : cap);
-  const vf = [`scale=w='min(iw,${width})':h='min(ih,${height})':force_original_aspect_ratio=decrease:force_divisible_by=2`];
+  const vf = [source?.stretched ? fitScale(height) : `scale=w='min(iw,${width})':h='min(ih,${height})':force_original_aspect_ratio=decrease:force_divisible_by=2`];
   const transfer = v?.color_transfer;
   if (tonemap && /^(smpte2084|arib-std-b67)$/.test(transfer || '')) {
     vf.push(`zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=100`, 'format=gbrpf32le', 'zscale=p=bt709',
